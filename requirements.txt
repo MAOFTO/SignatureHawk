@@ -1,0 +1,8 @@
+fastapi==0.114.*
+uvicorn[standard]==0.30.*
+pyHanko[async-http]==0.29.*
+pikepdf==9.*
+pydantic==2.11.*
+pydantic-settings==2.8.*
+python-multipart==0.0.*
+cryptography>=41.0.0,<43.0.0
