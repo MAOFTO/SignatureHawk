@@ -105,42 +105,63 @@ async def sign_pdf(
             req_transfer_note_server = transfer_note_server
             # Parse visible signature from form fields
             req_visible_sig = None
-            if any([Form() for _ in ['visible_page', 'visible_rect_x1', 'visible_rect_y1', 'visible_rect_x2', 'visible_rect_y2', 'visible_text']]):
-                visible_page = Form(Form('visible_page', default=None))
-                visible_rect_x1 = Form(Form('visible_rect_x1', default=None))
-                visible_rect_y1 = Form(Form('visible_rect_y1', default=None))
-                visible_rect_x2 = Form(Form('visible_rect_x2', default=None))
-                visible_rect_y2 = Form(Form('visible_rect_y2', default=None))
-                visible_text = Form(Form('visible_text', default=None))
+            
+            # Check if any visible signature fields are provided
+            visible_fields = [
+                'visible_position', 'visible_margin', 'visible_image_path', 'visible_custom_text',
+                'visible_page', 'visible_rect_x1', 'visible_rect_y1', 'visible_rect_x2', 'visible_rect_y2',
+                'visible_text', 'visible_font_size', 'visible_text_color', 'visible_background_color',
+                'visible_border_width', 'visible_border_color'
+            ]
+            
+            if any([getattr(request, 'form', {}).get(field) for field in visible_fields]):
+                # New position-based fields
+                visible_position = request.form.get('visible_position', 'bottom-right')
+                visible_margin = float(request.form.get('visible_margin', 20.0))
+                visible_image_path = request.form.get('visible_image_path')
+                visible_custom_text = request.form.get('visible_custom_text')
+                
+                # Legacy fields for backward compatibility
+                visible_page = request.form.get('visible_page')
+                visible_rect_x1 = request.form.get('visible_rect_x1')
+                visible_rect_y1 = request.form.get('visible_rect_y1')
+                visible_rect_x2 = request.form.get('visible_rect_x2')
+                visible_rect_y2 = request.form.get('visible_rect_y2')
+                visible_text = request.form.get('visible_text')
                 
                 # Enhanced visible signature fields
-                visible_font_size = Form(Form('visible_font_size', default=None))
-                visible_text_color = Form(Form('visible_text_color', default=None))
-                visible_background_color = Form(Form('visible_background_color', default=None))
-                visible_border_width = Form(Form('visible_border_width', default=None))
-                visible_border_color = Form(Form('visible_border_color', default=None))
+                visible_font_size = float(request.form.get('visible_font_size', 10.0))
+                visible_text_color = request.form.get('visible_text_color', '#000000')
+                visible_background_color = request.form.get('visible_background_color')
+                visible_border_width = float(request.form.get('visible_border_width', 1.0))
+                visible_border_color = request.form.get('visible_border_color', '#000000')
                 
-                if all([visible_page, visible_rect_x1, visible_rect_y1, visible_rect_x2, visible_rect_y2]):
-                    # Create visible signature with enhanced options
-                    visible_sig_data = {
-                        'page': int(visible_page),
-                        'rect': [float(visible_rect_x1), float(visible_rect_y1), float(visible_rect_x2), float(visible_rect_y2)],
-                        'text': visible_text or "Digitally signed by %(signer)s\nDate: %(timestamp)s"
-                    }
-                    
-                    # Add optional appearance fields if provided
-                    if visible_font_size:
-                        visible_sig_data['font_size'] = float(visible_font_size)
-                    if visible_text_color:
-                        visible_sig_data['text_color'] = visible_text_color
-                    if visible_background_color:
-                        visible_sig_data['background_color'] = visible_background_color
-                    if visible_border_width:
-                        visible_sig_data['border_width'] = float(visible_border_width)
-                    if visible_border_color:
-                        visible_sig_data['border_color'] = visible_border_color
-                    
-                    req_visible_sig = VisibleSignature(**visible_sig_data)
+                # Create VisibleSignature object with new fields
+                req_visible_sig = VisibleSignature(
+                    position=visible_position,
+                    margin=visible_margin,
+                    image_path=visible_image_path,
+                    custom_text=visible_custom_text,
+                    # Legacy fields (deprecated)
+                    page=int(visible_page) if visible_page else None,
+                    rect=None,  # Will be set below if coordinates provided
+                    # Appearance fields
+                    font_size=visible_font_size,
+                    text_color=visible_text_color,
+                    background_color=visible_background_color,
+                    border_width=visible_border_width,
+                    border_color=visible_border_color
+                )
+                
+                # Handle legacy rect coordinates if provided
+                if all([visible_rect_x1, visible_rect_y1, visible_rect_x2, visible_rect_y2]):
+                    req_visible_sig.rect = [
+                        float(visible_rect_x1), float(visible_rect_y1),
+                        float(visible_rect_x2), float(visible_rect_y2)
+                    ]
+                    logger.warning("Legacy rect coordinates detected - consider using position and margin instead")
+                
+                logger.info(f"Visible signature configured: position={visible_position}, margin={visible_margin}, image={visible_image_path is not None}")
             
             # Legacy transfer note parsing removed - use simple fields instead
             

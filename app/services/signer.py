@@ -345,7 +345,7 @@ class SignerService:
         
         # Enhanced visible signature configuration
         if visible_sig:
-            logger.info(f"Enhanced visible signature configuration: page={visible_sig.page}, rect={visible_sig.rect}, text='{visible_sig.text}'")
+            logger.info(f"Enhanced visible signature configuration: page={visible_sig.page}, rect={visible_sig.rect}, custom_text='{visible_sig.custom_text}'")
         
         logger.info(f"Created signature metadata: field={field_name}, profile={profile.value}, embed_ltv={embed_validation_info}")
         return metadata
@@ -398,42 +398,39 @@ class SignerService:
                         transfer_note_org, transfer_note_statement, transfer_note_server
                     )
                     
-                    # Enhanced visible signature implementation
+                    # Enhanced visible signature implementation with size control
+                    sig_field_spec = None
                     if visible_sig:
-                        # Create signature field specification with positioning and appearance
+                        # Get page dimensions for positioning
+                        page = pdf_reader.root['/Pages']['/Kids'][0]  # First page
+                        media_box = page['/MediaBox']
+                        page_width = float(media_box[2])  # Width
+                        page_height = float(media_box[3])  # Height
+                        
+                        # Calculate signature position with custom sizing
+                        sig_rect = self._calculate_signature_position(visible_sig, page_width, page_height)
+                        
+                        # Create signature field specification with pyHanko's default appearance
                         sig_field_spec = SigFieldSpec(
                             sig_field_name=field_name,
-                            on_page=visible_sig.page - 1,  # pyHanko uses 0-based page indexing
-                            box=tuple(visible_sig.rect),  # Convert to tuple for pyHanko
-                            visible_sig_settings=VisibleSigSettings(
-                                rotate_with_page=True,
-                                scale_with_page_zoom=True,
-                                print_signature=True
-                            ),
-                            empty_field_appearance=False,  # We want a visible appearance
-                            combine_annotation=True
+                            on_page=0,  # Always first page for now
+                            box=sig_rect  # Use calculated position with custom size
                         )
                         
-                        # Prepare the signature field before signing
-                        from pyhanko.sign.fields import prepare_sig_field
-                        prepare_sig_field(
-                            sig_field_name=field_name,
-                            root=pdf_reader.root,
-                            update_writer=pdf_writer,
-                            existing_fields_only=False
-                        )
-                        
-                        logger.info(f"Enhanced visible signature field prepared: page={visible_sig.page}, rect={visible_sig.rect}, field_name={field_name}")
-                        logger.info(f"Appearance settings: font_size={visible_sig.font_size}, text_color={visible_sig.text_color}, border_width={visible_sig.border_width}")
+                        logger.info(f"Enhanced visible signature field prepared: position={visible_sig.position}, margin={visible_sig.margin}")
+                        logger.info(f"Signature size: {sig_rect[2]-sig_rect[0]:.0f}x{sig_rect[3]-sig_rect[1]:.0f} points")
+                        logger.info(f"Using pyHanko's default visible signature appearance with custom sizing")
                     
-                    # Perform the signing using direct sign_pdf function
+                    # Perform the signing using SimpleSigner with proper signature field specification
                     with open(output_file_path, 'wb') as output_stream:
                         sign_pdf(
                             pdf_writer,
                             output=output_stream,
                             signer=self._signer,
                             signature_meta=signature_meta,
-                            timestamper=tsa_timestamper if profile in [PAdESProfile.B_T, PAdESProfile.B_LTA] else None
+                            timestamper=tsa_timestamper if profile in [PAdESProfile.B_T, PAdESProfile.B_LTA] else None,
+                            # Pass the signature field specification for visible signatures
+                            new_field_spec=sig_field_spec if visible_sig else None
                         )
                 
                 # Read the signed PDF
@@ -647,6 +644,88 @@ class SignerService:
                 # and proper cleanup mechanisms
                 logger.debug("Clearing private key from memory")
                 self._private_key = None
+    
+    def _calculate_signature_position(self, visible_sig: VisibleSignature, page_width: float, page_height: float) -> Tuple[float, float, float, float]:
+        """
+        Calculate signature rectangle based on position and margin
+        
+        Returns:
+            Tuple of (x1, y1, x2, y2) coordinates in points
+        """
+        # Get signature dimensions from request, environment, or defaults
+        sig_width = (
+            visible_sig.width or 
+            self.settings.DEFAULT_SIGNATURE_WIDTH or 
+            200.0
+        )
+        sig_height = (
+            visible_sig.height or 
+            self.settings.DEFAULT_SIGNATURE_HEIGHT or 
+            80.0
+        )
+        
+        margin = visible_sig.margin
+        
+        if visible_sig.position == "top-left":
+            x1 = margin
+            y1 = page_height - margin - sig_height
+            x2 = x1 + sig_width
+            y2 = y1 + sig_height
+            
+        elif visible_sig.position == "top-right":
+            x1 = page_width - margin - sig_width
+            y1 = page_height - margin - sig_height
+            x2 = x1 + sig_width
+            y2 = y1 + sig_height
+            
+        elif visible_sig.position == "bottom-left":
+            x1 = margin
+            y1 = margin
+            x2 = x1 + sig_width
+            y2 = y1 + sig_height
+            
+        elif visible_sig.position == "bottom-right":
+            x1 = page_width - margin - sig_width
+            y1 = margin
+            x2 = x1 + sig_width
+            y2 = y1 + sig_height
+            
+        else:
+            # Fallback to bottom-right
+            x1 = page_width - margin - sig_width
+            y1 = margin
+            x2 = x1 + sig_width
+            y2 = y1 + sig_height
+        
+        return (x1, y1, x2, y2)
+    
+    # Custom text template method removed - using pyHanko default appearance for now
+    # Future enhancement: implement custom text when pyHanko layout issues are resolved
+    
+    def _create_default_stamp_text(self, visible_sig: VisibleSignature, 
+                                  signer_name: str, timestamp: str, organization: str) -> str:
+        """Create default stamp text with certificate holder, timestamp, and organization (legacy method)"""
+        
+        if visible_sig.custom_text:
+            # Use custom text with placeholders
+            return visible_sig.custom_text.replace(
+                '%(signer)s', signer_name
+            ).replace(
+                '%(timestamp)s', timestamp
+            ).replace(
+                '%(organization)s', organization
+            )
+        
+        # Default stamp text
+        stamp_lines = [
+            f"Signed by: {signer_name}",
+            f"Signed at: {timestamp}",
+            f"Signed for: {organization}" if organization else "Digitally signed document"
+        ]
+        
+        return "\n".join(stamp_lines)
+    
+    # Legacy appearance creation method removed - now using pyHanko's built-in capabilities
     
     def sign_pdf(self, pdf_data: bytes, profile: PAdESProfile, digest_algo: DigestAlgorithm,
                  cert_pem: Optional[str] = None, key_pem: Optional[str] = None,

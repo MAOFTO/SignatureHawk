@@ -25,62 +25,120 @@ class DigestAlgorithm(str, Enum):
 
 
 class VisibleSignature(BaseModel):
-    """Visible signature configuration with enhanced positioning and appearance"""
-    page: int = Field(
-        default=1, 
-        ge=1, 
-        description="Page number for visible signature (1-based indexing)"
+    """Visible signature configuration with position-based placement and image stamps"""
+    
+    # Position-based placement
+    position: str = Field(
+        default="bottom-right",
+        description="Signature position: 'top-left', 'top-right', 'bottom-left', 'bottom-right'"
     )
-    rect: List[float] = Field(
-        description="Rectangle coordinates [x1, y1, x2, y2] for signature placement in points (72 points = 1 inch)"
+    
+    margin: float = Field(
+        default=20.0,
+        ge=0.0,
+        le=100.0,
+        description="Margin from page borders in points (72 points = 1 inch)"
     )
-    text: str = Field(
-        default="Digitally signed by %(signer)s\nDate: %(timestamp)s",
-        description="Text template for visible signature. Available placeholders: %(signer)s, %(timestamp)s, %(date)s, %(reason)s, %(location)s"
+    
+    # Image stamp (optional)
+    image_path: Optional[str] = Field(
+        default=None,
+        description="Path to custom image file (PNG/JPG) to use as stamp. If not provided, uses pyHanko default"
     )
+    
+    # Text customization for default stamp
+    custom_text: Optional[str] = Field(
+        default=None,
+        description="Custom text to override default stamp text. Available placeholders: %(signer)s, %(timestamp)s, %(organization)s"
+    )
+    
+    # Legacy fields for backward compatibility (deprecated)
+    page: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="DEPRECATED: Use 'position' instead. Page number for signature placement"
+    )
+    
+    rect: Optional[List[float]] = Field(
+        default=None,
+        description="DEPRECATED: Use 'position' and 'margin' instead. Rectangle coordinates [x1, y1, x2, y2]"
+    )
+    
+    # Appearance customization
     font_size: Optional[float] = Field(
         default=10.0,
         ge=6.0,
         le=24.0,
-        description="Font size for signature text in points (default: 10.0)"
+        description="Font size for text in points (only applies to default stamp)"
     )
+    
     text_color: Optional[str] = Field(
         default="#000000",
-        description="Text color in hex format (e.g., #000000 for black, #FF0000 for red)"
+        description="Text color in hex format (only applies to default stamp)"
     )
+    
     background_color: Optional[str] = Field(
         default=None,
-        description="Background color in hex format (optional, transparent if not specified)"
+        description="Background color in hex format (only applies to default stamp)"
     )
+    
     border_width: Optional[float] = Field(
         default=1.0,
         ge=0.0,
         le=5.0,
-        description="Border width in points (0 = no border, default: 1.0)"
-    )
-    border_color: Optional[str] = Field(
-        default="#000000",
-        description="Border color in hex format (default: black)"
+        description="Border width in points (only applies to default stamp)"
     )
     
-    @field_validator('rect')
-    def validate_rect(cls, v):
-        if len(v) != 4:
-            raise ValueError('Rectangle must have exactly 4 coordinates [x1, y1, x2, y2]')
-        if v[0] >= v[2] or v[1] >= v[3]:
-            raise ValueError('Invalid rectangle coordinates: x1 < x2 and y1 < y3 required')
-        if any(coord < 0 for coord in v):
-            raise ValueError('All coordinates must be non-negative')
-        if (v[2] - v[0]) < 50 or (v[3] - v[1]) < 20:
-            raise ValueError('Signature area too small: minimum 50x20 points recommended')
+    border_color: Optional[str] = Field(
+        default="#000000",
+        description="Border color in hex format (only applies to default stamp)"
+    )
+    
+    # Signature size configuration
+    width: Optional[float] = Field(
+        default=None,
+        ge=50.0,
+        le=500.0,
+        description="Signature width in points (72 points = 1 inch). If not provided, uses environment default or 200pts"
+    )
+    
+    height: Optional[float] = Field(
+        default=None,
+        ge=30.0,
+        le=300.0,
+        description="Signature height in points (72 points = 1 inch). If not provided, uses environment default or 80pts"
+    )
+    
+    @field_validator('position')
+    @classmethod
+    def validate_position(cls, v):
+        valid_positions = ['top-left', 'top-right', 'bottom-left', 'bottom-right']
+        if v not in valid_positions:
+            raise ValueError(f'Position must be one of: {valid_positions}')
         return v
     
     @field_validator('text_color', 'background_color', 'border_color')
+    @classmethod
     def validate_color(cls, v):
         if v is not None:
             import re
             if not re.match(r'^#[0-9A-Fa-f]{6}$', v):
                 raise ValueError('Color must be in hex format (e.g., #FF0000)')
+        return v
+    
+    @field_validator('image_path')
+    @classmethod
+    def validate_image_path(cls, v):
+        if v is not None:
+            # Check if file exists and has valid extension
+            import os
+            if not os.path.exists(v):
+                raise ValueError(f'Image file not found: {v}')
+            
+            valid_extensions = ['.png', '.jpg', '.jpeg']
+            file_ext = os.path.splitext(v)[1].lower()
+            if file_ext not in valid_extensions:
+                raise ValueError(f'Image must be PNG or JPG format, got: {file_ext}')
         return v
 
 

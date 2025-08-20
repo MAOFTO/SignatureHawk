@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     RETURN_MODE: str = Field(default="pdf", env="RETURN_MODE")
     MAX_UPLOAD_MB: int = Field(default=25, env="MAX_UPLOAD_MB")
     
+    # Visible signature size defaults
+    DEFAULT_SIGNATURE_WIDTH: float = Field(default=200.0, env="DEFAULT_SIGNATURE_WIDTH")
+    DEFAULT_SIGNATURE_HEIGHT: float = Field(default=80.0, env="DEFAULT_SIGNATURE_HEIGHT")
+    
     # Logging and debugging
     LOG_LEVEL: str = Field(default="INFO", env="LOG_LEVEL")
     DEBUG: bool = Field(default=False, env="DEBUG")
