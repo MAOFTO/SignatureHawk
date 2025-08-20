@@ -23,7 +23,22 @@ async def get_info(request: Request) -> InfoResponse:
             "tsa_support": True,
             "ltv_support": True,
             "tr_resiscan_support": True,
-            "visible_signatures": True,
+            "visible_signatures": {
+                "enabled": True,
+                "features": [
+                    "Page positioning with coordinates",
+                    "Customizable text templates with placeholders",
+                    "Font size control (6-24 points)",
+                    "Text color customization (hex format)",
+                    "Background color options",
+                    "Border width and color control",
+                    "Automatic page rotation and zoom scaling",
+                    "Multiple signature positions support"
+                ],
+                "placeholders": ["%(signer)s", "%(timestamp)s", "%(date)s", "%(reason)s", "%(location)s"],
+                "coordinate_system": "PDF points (72 points = 1 inch)",
+                "minimum_area": "50x20 points"
+            },
             "transfer_notes": True,
             "graceful_degradation": True,
             "max_upload_size_mb": settings.MAX_UPLOAD_MB

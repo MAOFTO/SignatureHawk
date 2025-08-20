@@ -78,6 +78,7 @@ SignedTest/
 SignedTest_New/
 SignedTest_Comprehensive/
 SignedTest_TransferNotes/
+SignedTest_VisibleSignatures/
 
 # Python specific
 __pycache__/

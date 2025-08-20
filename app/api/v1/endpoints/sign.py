@@ -113,12 +113,34 @@ async def sign_pdf(
                 visible_rect_y2 = Form(Form('visible_rect_y2', default=None))
                 visible_text = Form(Form('visible_text', default=None))
                 
-                if all([visible_page, visible_rect_x1, visible_rect_y1, visible_rect_x2, visible_rect_y2, visible_text]):
-                    req_visible_sig = VisibleSignature(
-                        page=int(visible_page),
-                        rect=[float(visible_rect_x1), float(visible_rect_y1), float(visible_rect_x2), float(visible_rect_y2)],
-                        text=visible_text
-                    )
+                # Enhanced visible signature fields
+                visible_font_size = Form(Form('visible_font_size', default=None))
+                visible_text_color = Form(Form('visible_text_color', default=None))
+                visible_background_color = Form(Form('visible_background_color', default=None))
+                visible_border_width = Form(Form('visible_border_width', default=None))
+                visible_border_color = Form(Form('visible_border_color', default=None))
+                
+                if all([visible_page, visible_rect_x1, visible_rect_y1, visible_rect_x2, visible_rect_y2]):
+                    # Create visible signature with enhanced options
+                    visible_sig_data = {
+                        'page': int(visible_page),
+                        'rect': [float(visible_rect_x1), float(visible_rect_y1), float(visible_rect_x2), float(visible_rect_y2)],
+                        'text': visible_text or "Digitally signed by %(signer)s\nDate: %(timestamp)s"
+                    }
+                    
+                    # Add optional appearance fields if provided
+                    if visible_font_size:
+                        visible_sig_data['font_size'] = float(visible_font_size)
+                    if visible_text_color:
+                        visible_sig_data['text_color'] = visible_text_color
+                    if visible_background_color:
+                        visible_sig_data['background_color'] = visible_background_color
+                    if visible_border_width:
+                        visible_sig_data['border_width'] = float(visible_border_width)
+                    if visible_border_color:
+                        visible_sig_data['border_color'] = visible_border_color
+                    
+                    req_visible_sig = VisibleSignature(**visible_sig_data)
             
             # Legacy transfer note parsing removed - use simple fields instead
             

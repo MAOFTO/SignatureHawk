@@ -25,18 +25,42 @@ class DigestAlgorithm(str, Enum):
 
 
 class VisibleSignature(BaseModel):
-    """Visible signature configuration"""
+    """Visible signature configuration with enhanced positioning and appearance"""
     page: int = Field(
         default=1, 
         ge=1, 
-        description="Page number for visible signature (1-based)"
+        description="Page number for visible signature (1-based indexing)"
     )
     rect: List[float] = Field(
-        description="Rectangle coordinates [x1, y1, x2, y2] for signature placement"
+        description="Rectangle coordinates [x1, y1, x2, y2] for signature placement in points (72 points = 1 inch)"
     )
     text: str = Field(
-        default="Signed by %(signer)s",
-        description="Text template for visible signature. %(signer)s will be replaced with signer name"
+        default="Digitally signed by %(signer)s\nDate: %(timestamp)s",
+        description="Text template for visible signature. Available placeholders: %(signer)s, %(timestamp)s, %(date)s, %(reason)s, %(location)s"
+    )
+    font_size: Optional[float] = Field(
+        default=10.0,
+        ge=6.0,
+        le=24.0,
+        description="Font size for signature text in points (default: 10.0)"
+    )
+    text_color: Optional[str] = Field(
+        default="#000000",
+        description="Text color in hex format (e.g., #000000 for black, #FF0000 for red)"
+    )
+    background_color: Optional[str] = Field(
+        default=None,
+        description="Background color in hex format (optional, transparent if not specified)"
+    )
+    border_width: Optional[float] = Field(
+        default=1.0,
+        ge=0.0,
+        le=5.0,
+        description="Border width in points (0 = no border, default: 1.0)"
+    )
+    border_color: Optional[str] = Field(
+        default="#000000",
+        description="Border color in hex format (default: black)"
     )
     
     @field_validator('rect')
@@ -45,6 +69,18 @@ class VisibleSignature(BaseModel):
             raise ValueError('Rectangle must have exactly 4 coordinates [x1, y1, x2, y2]')
         if v[0] >= v[2] or v[1] >= v[3]:
             raise ValueError('Invalid rectangle coordinates: x1 < x2 and y1 < y3 required')
+        if any(coord < 0 for coord in v):
+            raise ValueError('All coordinates must be non-negative')
+        if (v[2] - v[0]) < 50 or (v[3] - v[1]) < 20:
+            raise ValueError('Signature area too small: minimum 50x20 points recommended')
+        return v
+    
+    @field_validator('text_color', 'background_color', 'border_color')
+    def validate_color(cls, v):
+        if v is not None:
+            import re
+            if not re.match(r'^#[0-9A-Fa-f]{6}$', v):
+                raise ValueError('Color must be in hex format (e.g., #FF0000)')
         return v
 
 

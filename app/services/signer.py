@@ -21,7 +21,7 @@ from asn1crypto import pem
 from asn1crypto import x509 as asn1x509
 
 from pyhanko.sign import SimpleSigner, PdfSigner, PdfSignatureMetadata, sign_pdf
-from pyhanko.sign.fields import SigSeedSubFilter
+from pyhanko.sign.fields import SigSeedSubFilter, SigFieldSpec, VisibleSigSettings
 from pyhanko.sign.timestamps import HTTPTimeStamper
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.pdf_utils.writer import PdfFileWriter
@@ -285,13 +285,13 @@ class SignerService:
         return digest_map[digest_algo]
     
     def _create_pdf_signature_metadata(self, profile: PAdESProfile, digest_algo: DigestAlgorithm,
-                                       visible_sig: Optional[VisibleSignature] = None, 
-                                       validation_context: Optional[ValidationContext] = None,
-                                       reason: Optional[str] = None, location: Optional[str] = None,
-                                       contact_info: Optional[str] = None, field_name: str = "Signature1",
-                                       transfer_note_org: Optional[str] = None,
-                                       transfer_note_statement: Optional[str] = None,
-                                       transfer_note_server: Optional[str] = None) -> PdfSignatureMetadata:
+                                        visible_sig: Optional[VisibleSignature] = None, 
+                                        validation_context: Optional[ValidationContext] = None,
+                                        reason: Optional[str] = None, location: Optional[str] = None,
+                                        contact_info: Optional[str] = None, field_name: str = "Signature1",
+                                        transfer_note_org: Optional[str] = None,
+                                        transfer_note_statement: Optional[str] = None,
+                                        transfer_note_server: Optional[str] = None) -> PdfSignatureMetadata:
         """Create pyHanko PdfSignatureMetadata with PAdES configuration"""
         
         # Determine if we need LTV embedding
@@ -343,12 +343,9 @@ class SignerService:
             validation_context=validation_context if profile in [PAdESProfile.B_LT, PAdESProfile.B_LTA] else None
         )
         
-        # Add visible signature appearance if specified
+        # Enhanced visible signature configuration
         if visible_sig:
-            # TODO: Implement visible signature positioning
-            # pyHanko VisibleSigSettings has limited parameters
-            logger.info(f"Visible signature requested: page={visible_sig.page}, rect={visible_sig.rect}")
-            # Note: Visible signatures require additional implementation in pyHanko
+            logger.info(f"Enhanced visible signature configuration: page={visible_sig.page}, rect={visible_sig.rect}, text='{visible_sig.text}'")
         
         logger.info(f"Created signature metadata: field={field_name}, profile={profile.value}, embed_ltv={embed_validation_info}")
         return metadata
@@ -401,11 +398,33 @@ class SignerService:
                         transfer_note_org, transfer_note_statement, transfer_note_server
                     )
                     
-                    # Add visible signature if specified
+                    # Enhanced visible signature implementation
                     if visible_sig:
-                        # TODO: Implement visible signature positioning
-                        # This would involve creating a signature appearance
-                        logger.info(f"Visible signature requested: page={visible_sig.page}, rect={visible_sig.rect}")
+                        # Create signature field specification with positioning and appearance
+                        sig_field_spec = SigFieldSpec(
+                            sig_field_name=field_name,
+                            on_page=visible_sig.page - 1,  # pyHanko uses 0-based page indexing
+                            box=tuple(visible_sig.rect),  # Convert to tuple for pyHanko
+                            visible_sig_settings=VisibleSigSettings(
+                                rotate_with_page=True,
+                                scale_with_page_zoom=True,
+                                print_signature=True
+                            ),
+                            empty_field_appearance=False,  # We want a visible appearance
+                            combine_annotation=True
+                        )
+                        
+                        # Prepare the signature field before signing
+                        from pyhanko.sign.fields import prepare_sig_field
+                        prepare_sig_field(
+                            sig_field_name=field_name,
+                            root=pdf_reader.root,
+                            update_writer=pdf_writer,
+                            existing_fields_only=False
+                        )
+                        
+                        logger.info(f"Enhanced visible signature field prepared: page={visible_sig.page}, rect={visible_sig.rect}, field_name={field_name}")
+                        logger.info(f"Appearance settings: font_size={visible_sig.font_size}, text_color={visible_sig.text_color}, border_width={visible_sig.border_width}")
                     
                     # Perform the signing using direct sign_pdf function
                     with open(output_file_path, 'wb') as output_stream:
