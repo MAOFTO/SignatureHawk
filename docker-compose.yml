@@ -22,10 +22,10 @@ services:
       DIGEST: sha512
       
       # Certificate Paths
-      CERT_PEM_PATH: /keys/myCert.pem
-      KEY_PEM_PATH: /keys/key.pem  
-      CHAIN_PEM_PATH: /keys/intermediate.pem
-      TRUST_ANCHORS_DIR: /trust
+      CERT_PEM_PATH: .keys/cert.pem
+      KEY_PEM_PATH: .keys/key.pem  
+      CHAIN_PEM_PATH: .keys/intermediate.pem
+      TRUST_ANCHORS_DIR: trust
       
       # TSA Configuration
       TSA_URL: https://freetsa.org/tsr
@@ -45,6 +45,8 @@ services:
       # Visible Signature Defaults
       DEFAULT_SIGNATURE_WIDTH: "200.0"
       DEFAULT_SIGNATURE_HEIGHT: "80.0"
+      DEFAULT_SIGNATURE_X: "100.0"
+      DEFAULT_SIGNATURE_Y: "100.0"
       
       # Response Mode
       RETURN_MODE: pdf

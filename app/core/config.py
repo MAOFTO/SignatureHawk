@@ -49,9 +49,11 @@ class Settings(BaseSettings):
     MAX_FILE_SIZE_MB: int = Field(default=25, env="MAX_FILE_SIZE_MB")  # Maximum 25MB
     MAX_FILE_SIZE: int = Field(default=25 * 1024 * 1024)  # 25MB in bytes (calculated)
     
-    # Visible signature size defaults
+    # Visible signature defaults
     DEFAULT_SIGNATURE_WIDTH: float = Field(default=200.0, env="DEFAULT_SIGNATURE_WIDTH")
     DEFAULT_SIGNATURE_HEIGHT: float = Field(default=80.0, env="DEFAULT_SIGNATURE_HEIGHT")
+    DEFAULT_SIGNATURE_X: float = Field(default=100.0, env="DEFAULT_SIGNATURE_X")
+    DEFAULT_SIGNATURE_Y: float = Field(default=100.0, env="DEFAULT_SIGNATURE_Y")
     
     # Logging and debugging
     LOG_LEVEL: str = Field(default="INFO", env="LOG_LEVEL")

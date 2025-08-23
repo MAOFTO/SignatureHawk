@@ -295,6 +295,8 @@ services:
       # Visible Signature Defaults
       - DEFAULT_SIGNATURE_WIDTH=200.0           # Default signature width in points
       - DEFAULT_SIGNATURE_HEIGHT=80.0           # Default signature height in points
+      - DEFAULT_SIGNATURE_X=100.0               # Default signature X position (left) in points
+      - DEFAULT_SIGNATURE_Y=100.0               # Default signature Y position (bottom) in points
       
       # Response Configuration
       - RETURN_MODE=pdf                         # Options: pdf, base64
@@ -366,6 +368,8 @@ networks:
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` | Logging verbosity |
 | `MAX_FILE_SIZE_MB` | `25` | `1-100` | Maximum PDF file size in MB |
 | `TSA_URL` | `https://freetsa.org/tsr` | Any RFC 3161 TSA | Timestamping service URL |
+| `DEFAULT_SIGNATURE_X` | `100.0` | `0-1000` | Default signature X position in points |
+| `DEFAULT_SIGNATURE_Y` | `100.0` | `0-1000` | Default signature Y position in points |
 
 #### **Quick Start with Portainer:**
 ```bash
