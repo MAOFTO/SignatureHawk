@@ -1,0 +1,96 @@
+version: '3.8'
+
+services:
+  signaturehawk:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      cache_from:
+        - signaturehawk:latest
+      args:
+        BUILDKIT_INLINE_CACHE: 1
+    image: signaturehawk:latest
+    container_name: signaturehawk-prod
+    restart: unless-stopped
+    
+    ports:
+      - "8080:8080"
+    
+    environment:
+      # Core Configuration
+      APP_PORT: 8080
+      LOG_LEVEL: INFO
+      DEBUG: "false"
+      
+      # PAdES Configuration  
+      DEFAULT_PROFILE: B-LTA
+      DEFAULT_FIELD: Signature1
+      DIGEST: sha512
+      
+      # Certificate Paths
+      CERT_PEM_PATH: /keys/myCert.pem
+      KEY_PEM_PATH: /keys/key.pem
+      CHAIN_PEM_PATH: /keys/intermediate.pem
+      TRUST_ANCHORS_DIR: /trust
+      
+      # TSA Configuration
+      TSA_URL: https://freetsa.org/tsr
+      TSA_PROVIDERS: "https://freetsa.org/tsr,https://rfc3161.ai.moda/"
+      ALLOW_FETCHING: "true"
+      
+      # File Limits (Production)
+      MAX_UPLOAD_MB: 50
+      MAX_FILE_SIZE_MB: 50
+      MIN_FILE_SIZE_KB: 1
+      
+      # Transfer Note Defaults
+      TRANSFER_NOTE_ORGANIZATION: "SignatureHawk Production"
+      TRANSFER_NOTE_STATEMENT: "This digitally signed PDF is equivalent to the original scan"
+      TRANSFER_NOTE_SERVER: "SignatureHawk-Prod-01"
+      
+      # Visible Signature Defaults
+      DEFAULT_SIGNATURE_WIDTH: "200.0"
+      DEFAULT_SIGNATURE_HEIGHT: "80.0"
+      
+      # Response Mode
+      RETURN_MODE: pdf
+    
+    volumes:
+      - ./keys:/keys:ro
+      - ./trust:/trust:ro
+      - ./secrets:/run/secrets:ro
+      - ./logs:/app/logs:rw
+    
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '2.0'
+        reservations:
+          memory: 512M
+          cpus: '0.5'
+    
+    # Health check configuration
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    
+    # Logging configuration
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    
+    # Security options
+    security_opt:
+      - no-new-privileges:true
+    
+    # Production labels
+    labels:
+      - "com.signaturehawk.environment=production"
+      - "com.signaturehawk.version=1.0.0"

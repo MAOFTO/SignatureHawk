@@ -1,0 +1,133 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+dev-debug.log
+
+# Dependency directories
+node_modules/
+
+# Environment variables and configuration
+.env
+*.env
+.env.example
+.env.local
+.env.development
+.env.test
+.env.production
+.env.staging
+.env.template
+.env.sample
+
+# Editor directories and files
+.idea
+.vscode
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# OS specific
+.DS_Store
+Thumbs.db
+
+# Development and AI tool directories
+.claude/
+.cursor/
+.taskmaster/
+.venv/
+venv/
+env/
+ENV/
+
+# CRITICAL: Cryptographic materials - NEVER commit these!
+.key/
+.keys/
+*.pem
+*.key
+*.crt
+*.cer
+*.der
+*.p12
+*.pfx
+*.p8
+*.pem.key
+
+# API Keys and secrets
+*api_key*
+*apikey*
+*secret*
+*password*
+*token*
+*credential*
+*private*
+
+# Additional security measures
+secrets/
+certificates/
+private_keys/
+keys/
+auth/
+credentials/
+
+# Test output directories for signed PDFs
+SignedTest*/
+Investigation_*/
+api_tests/
+
+# Python specific
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+*.backup
+*~
+
+# Documentation (keep only README.md)
+*.md
+!README.md
+
+# Keep API test files as requested
+!test_progressive_api.py
+test_*.py
