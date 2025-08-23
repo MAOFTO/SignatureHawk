@@ -4,15 +4,17 @@ This will be implemented in Phase 3
 """
 
 import base64
+import json
 import time
 import logging
-from fastapi import APIRouter, Request, HTTPException, File, UploadFile, Form, Query
+from fastapi import APIRouter, Request, HTTPException, File, UploadFile, Form, Query, Body
 from fastapi.responses import Response
 from typing import Optional, Union
 from app.core.config import get_settings
 from app.models import SignRequest, SignResponse, ErrorResponse, PAdESProfile, DigestAlgorithm, VisibleSignature
 from app.services.signer import signer_service, SignerServiceError
 from app.utils.pdf_utils import validate_pdf_content, convert_base64_to_pdf, convert_pdf_to_base64
+from app.models.validators import validate_file_size
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -27,9 +29,6 @@ async def sign_pdf(
     request: Request,
     # Query parameters
     as_format: Optional[str] = Query(None, alias="as", description="Response format: base64 or pdf"),
-    
-    # For JSON requests
-    sign_request: Optional[SignRequest] = None,
     
     # For multipart requests
     pdf: Optional[UploadFile] = File(None, description="PDF file to sign"),
@@ -62,6 +61,26 @@ async def sign_pdf(
     request_id = getattr(request.state, 'request_id', 'unknown')
     
     try:
+        # Determine request type based on content-type
+        content_type = request.headers.get("content-type", "")
+        
+        # Debug logging
+        logger.info(f"Request debug: content_type='{content_type}', pdf={pdf is not None}")
+        
+        # Handle JSON requests
+        if "application/json" in content_type:
+            # Parse JSON request body
+            try:
+                body = await request.body()
+                json_data = json.loads(body)
+                sign_request = SignRequest(**json_data)
+                logger.info(f"JSON request parsed successfully with pdf_b64: {sign_request.pdf_b64 is not None}")
+            except Exception as e:
+                logger.error(f"Failed to parse JSON request: {e}")
+                raise HTTPException(status_code=400, detail=f"Invalid JSON request: {str(e)}")
+        else:
+            sign_request = None
+        
         # Determine request type and extract parameters
         if sign_request:
             # JSON request
@@ -114,27 +133,34 @@ async def sign_pdf(
                 'visible_border_width', 'visible_border_color'
             ]
             
-            if any([getattr(request, 'form', {}).get(field) for field in visible_fields]):
+            # Get form data for visible signature fields
+            form_data = {}
+            try:
+                form_data = await request.form()
+            except Exception as e:
+                logger.warning(f"Could not parse form data: {e}")
+            
+            if any([form_data.get(field) for field in visible_fields]):
                 # New position-based fields
-                visible_position = request.form.get('visible_position', 'bottom-right')
-                visible_margin = float(request.form.get('visible_margin', 20.0))
-                visible_image_path = request.form.get('visible_image_path')
-                visible_custom_text = request.form.get('visible_custom_text')
+                visible_position = form_data.get('visible_position', 'bottom-right')
+                visible_margin = float(form_data.get('visible_margin', 20.0))
+                visible_image_path = form_data.get('visible_image_path')
+                visible_custom_text = form_data.get('visible_custom_text')
                 
                 # Legacy fields for backward compatibility
-                visible_page = request.form.get('visible_page')
-                visible_rect_x1 = request.form.get('visible_rect_x1')
-                visible_rect_y1 = request.form.get('visible_rect_y1')
-                visible_rect_x2 = request.form.get('visible_rect_x2')
-                visible_rect_y2 = request.form.get('visible_rect_y2')
-                visible_text = request.form.get('visible_text')
+                visible_page = form_data.get('visible_page')
+                visible_rect_x1 = form_data.get('visible_rect_x1')
+                visible_rect_y1 = form_data.get('visible_rect_y1')
+                visible_rect_x2 = form_data.get('visible_rect_x2')
+                visible_rect_y2 = form_data.get('visible_rect_y2')
+                visible_text = form_data.get('visible_text')
                 
                 # Enhanced visible signature fields
-                visible_font_size = float(request.form.get('visible_font_size', 10.0))
-                visible_text_color = request.form.get('visible_text_color', '#000000')
-                visible_background_color = request.form.get('visible_background_color')
-                visible_border_width = float(request.form.get('visible_border_width', 1.0))
-                visible_border_color = request.form.get('visible_border_color', '#000000')
+                visible_font_size = float(form_data.get('visible_font_size', 10.0))
+                visible_text_color = form_data.get('visible_text_color', '#000000')
+                visible_background_color = form_data.get('visible_background_color')
+                visible_border_width = float(form_data.get('visible_border_width', 1.0))
+                visible_border_color = form_data.get('visible_border_color', '#000000')
                 
                 # Create VisibleSignature object with new fields
                 req_visible_sig = VisibleSignature(
@@ -173,8 +199,17 @@ async def sign_pdf(
         if not is_valid:
             raise HTTPException(status_code=400, detail=f"Invalid PDF: {'; '.join(pdf_warnings)}")
         
+        # Validate file size
+        file_size_valid, file_size_message = validate_file_size(pdf_data, settings.MAX_UPLOAD_MB)
+        if not file_size_valid:
+            raise HTTPException(status_code=400, detail=file_size_message)
+        
+        # Log file size information
+        file_size_mb = len(pdf_data) / (1024 * 1024)
+        logger.info(f"Processing PDF: {file_size_mb:.2f}MB, size validation: {file_size_message}")
+        
         # Perform PDF signing
-        signing_result = signer_service.sign_pdf(
+        signing_result = await signer_service.sign_pdf(
             pdf_data=pdf_data,
             profile=req_profile,
             digest_algo=req_digest,
@@ -232,5 +267,7 @@ async def sign_pdf(
         raise HTTPException(status_code=400, detail=str(e))
     
     except Exception as e:
-        logger.error(f"Unexpected error in sign endpoint: {e}")
-        raise HTTPException(status_code=500, detail="Internal server error")
+        import traceback
+        tb = traceback.format_exc()
+        logger.error(f"Unexpected error in sign endpoint: {e}\nTraceback: {tb}")
+        raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")

@@ -74,12 +74,9 @@ auth/
 credentials/
 
 # Test output directories for signed PDFs
-SignedTest/
-SignedTest_New/
-SignedTest_Comprehensive/
-SignedTest_TransferNotes/
-SignedTest_VisibleSignatures/
-SignedTest_EnhancedVisibleSignatures/
+SignedTest*/
+Investigation_*/
+api_tests/
 
 # Python specific
 __pycache__/
@@ -131,5 +128,6 @@ venv.bak/
 *.md
 !README.md
 
-# Test scripts (keep them as requested by user)
+# Keep API test files as requested
+!test_progressive_api.py
 test_*.py

@@ -41,7 +41,18 @@ async def get_info(request: Request) -> InfoResponse:
             },
             "transfer_notes": True,
             "graceful_degradation": True,
-            "max_upload_size_mb": settings.MAX_UPLOAD_MB
+            "file_limits": {
+                "max_upload_size_mb": settings.MAX_UPLOAD_MB,
+                "max_file_size_mb": settings.MAX_FILE_SIZE_MB,
+                "min_file_size_kb": settings.MIN_FILE_SIZE_KB,
+                "validation": "Automatic file size validation with configurable limits"
+            },
+            "security": {
+                "key_strength_validation": True,
+                "rsa_minimum_bits": 2048,
+                "ecdsa_supported_curves": ["P-256", "P-384", "P-521"],
+                "pades_compliance": True
+            }
         },
         request_id=getattr(request.state, 'request_id', 'unknown')
     )

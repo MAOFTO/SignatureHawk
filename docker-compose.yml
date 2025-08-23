@@ -1,37 +1,72 @@
+version: '3.8'
+
 services:
-  signer:
+  signaturehawk:
     build: .
-    image: pdf-signer:latest
-    ports: ["8080:8080"]
+    image: signaturehawk:latest
+    container_name: signaturehawk
+    restart: unless-stopped
+    
+    ports:
+      - "8080:8080"
+      
     environment:
+      # Core Configuration
       APP_PORT: 8080
+      LOG_LEVEL: INFO
+      DEBUG: "false"
+      
+      # PAdES Configuration  
       DEFAULT_PROFILE: B-LTA
       DEFAULT_FIELD: Signature1
       DIGEST: sha512
-      CERT_PEM_PATH: /keys/cert.pem
-      KEY_PEM_PATH: /keys/key.pem
-      CHAIN_PEM_PATH: /keys/chain.pem
+      
+      # Certificate Paths
+      CERT_PEM_PATH: /keys/myCert.pem
+      KEY_PEM_PATH: /keys/key.pem  
+      CHAIN_PEM_PATH: /keys/intermediate.pem
       TRUST_ANCHORS_DIR: /trust
-      ALLOW_FETCHING: "true"
+      
+      # TSA Configuration
       TSA_URL: https://freetsa.org/tsr
-      RETURN_MODE: pdf
-      # Transfer Note default values (can be overridden in requests)
+      TSA_PROVIDERS: "https://freetsa.org/tsr,https://rfc3161.ai.moda/"
+      ALLOW_FETCHING: "true"
+      
+      # File Limits
+      MAX_UPLOAD_MB: 25
+      MAX_FILE_SIZE_MB: 25
+      MIN_FILE_SIZE_KB: 1
+      
+      # Transfer Note Defaults
       TRANSFER_NOTE_ORGANIZATION: "SignatureHawk Services"
       TRANSFER_NOTE_STATEMENT: "This digitally signed PDF is equivalent to the original scan"
       TRANSFER_NOTE_SERVER: "SignatureHawk-Server-01"
-      # Visible Signature default values
+      
+      # Visible Signature Defaults
       DEFAULT_SIGNATURE_WIDTH: "200.0"
       DEFAULT_SIGNATURE_HEIGHT: "80.0"
-      MAX_UPLOAD_MB: 25
-      LOG_LEVEL: INFO
-      DEBUG: "false"
+      
+      # Response Mode
+      RETURN_MODE: pdf
+      
     volumes:
       - ./keys:/keys:ro
-      - ./trust:/trust:ro
+      - ./trust:/trust:rw
       - ./secrets:/run/secrets:ro
+      - ./logs:/app/logs:rw
+      
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/healthz"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 40s
+      
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1.0'
+        reservations:
+          memory: 256M
+          cpus: '0.25'

@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     
     # TSA and validation settings
     TSA_URL: str = Field(default="https://freetsa.org/tsr", env="TSA_URL")
+    TSA_PROVIDERS: str = Field(default="https://freetsa.org/tsr", env="TSA_PROVIDERS")
     ALLOW_FETCHING: bool = Field(default=True, env="ALLOW_FETCHING")
     
     # Transfer Note default values
@@ -42,6 +43,11 @@ class Settings(BaseSettings):
     # Response and upload settings
     RETURN_MODE: str = Field(default="pdf", env="RETURN_MODE")
     MAX_UPLOAD_MB: int = Field(default=25, env="MAX_UPLOAD_MB")
+    
+    # File size limits with enhanced validation
+    MIN_FILE_SIZE_KB: int = Field(default=1, env="MIN_FILE_SIZE_KB")  # Minimum 1KB
+    MAX_FILE_SIZE_MB: int = Field(default=25, env="MAX_FILE_SIZE_MB")  # Maximum 25MB
+    MAX_FILE_SIZE: int = Field(default=25 * 1024 * 1024)  # 25MB in bytes (calculated)
     
     # Visible signature size defaults
     DEFAULT_SIGNATURE_WIDTH: float = Field(default=200.0, env="DEFAULT_SIGNATURE_WIDTH")
@@ -58,7 +64,7 @@ class Settings(BaseSettings):
     )
     
     # Security settings
-    MAX_FILE_SIZE: int = Field(default=25 * 1024 * 1024)  # 25MB in bytes
+    # MAX_FILE_SIZE: int = Field(default=25 * 1024 * 1024)  # 25MB in bytes
     
     @validator('DEFAULT_PROFILE')
     def validate_profile(cls, v):
@@ -100,11 +106,51 @@ class Settings(BaseSettings):
             raise ValueError('MAX_UPLOAD_MB must be positive')
         return v
     
+    @validator('MAX_FILE_SIZE_MB')
+    def validate_max_file_size_mb(cls, v):
+        if v <= 0:
+            raise ValueError('MAX_FILE_SIZE_MB must be positive')
+        if v > 100:  # Reasonable upper limit
+            raise ValueError('MAX_FILE_SIZE_MB cannot exceed 100MB')
+        return v
+    
+    @validator('MIN_FILE_SIZE_KB')
+    def validate_min_file_size_kb(cls, v):
+        if v <= 0:
+            raise ValueError('MIN_FILE_SIZE_KB must be positive')
+        if v > 1000:  # Reasonable upper limit
+            raise ValueError('MIN_FILE_SIZE_KB cannot exceed 1000KB')
+        return v
+    
+    @validator('MAX_FILE_SIZE', pre=True, always=True)
+    def calculate_max_file_size(cls, v, values):
+        """Calculate MAX_FILE_SIZE from MAX_FILE_SIZE_MB"""
+        if 'MAX_FILE_SIZE_MB' in values:
+            return values['MAX_FILE_SIZE_MB'] * 1024 * 1024
+        return v
+    
     @validator('ALLOWED_ORIGINS', pre=True)
     def parse_allowed_origins(cls, v):
         if isinstance(v, str):
             return [origin.strip() for origin in v.split(',')]
         return v
+    
+    @validator('TSA_PROVIDERS')
+    def validate_tsa_providers(cls, v):
+        if isinstance(v, str):
+            providers = [provider.strip() for provider in v.split(',') if provider.strip()]
+            # Validate URLs
+            for provider in providers:
+                if not provider.startswith(('http://', 'https://')):
+                    raise ValueError(f'TSA provider must be a valid HTTP/HTTPS URL: {provider}')
+            return v  # Return the original string
+        return v
+    
+    def get_tsa_providers_list(self) -> List[str]:
+        """Get TSA providers as a list"""
+        if isinstance(self.TSA_PROVIDERS, str):
+            return [provider.strip() for provider in self.TSA_PROVIDERS.split(',') if provider.strip()]
+        return [self.TSA_PROVIDERS] if self.TSA_PROVIDERS else []
     
     class Config:
         case_sensitive = True

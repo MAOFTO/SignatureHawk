@@ -17,7 +17,6 @@ except ImportError:
     PIKEPDF_AVAILABLE = False
     logging.warning("pikepdf not available - PDF operations will be limited")
 
-# TransferNote import removed - no longer used
 
 logger = logging.getLogger(__name__)
 
@@ -82,10 +81,6 @@ def validate_pdf_content(pdf_data: bytes) -> Tuple[bool, List[str]]:
     return True, warnings
 
 
-# embed_transfer_note_xmp function removed - no longer used
-
-
-# embed_transfer_note_attachment function removed - no longer used
 
 
 def analyze_pdf_content(pdf_data: bytes) -> Dict[str, Any]:
@@ -169,7 +164,6 @@ def analyze_pdf_content(pdf_data: bytes) -> Dict[str, Any]:
     return analysis
 
 
-# create_pdf_metadata and _create_xmp_content functions removed - no longer used
 
 
 def sanitize_pdf_for_signing(pdf_data: bytes) -> Tuple[bytes, List[str]]:

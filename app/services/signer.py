@@ -9,6 +9,7 @@ os.environ['PYHANKO_HYBRID_XREFS'] = '1'
 
 import logging
 import tempfile
+import asyncio
 from typing import Optional, Tuple, Dict, Any, Union
 from pathlib import Path
 from contextlib import contextmanager
@@ -20,7 +21,7 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from asn1crypto import pem
 from asn1crypto import x509 as asn1x509
 
-from pyhanko.sign import SimpleSigner, PdfSigner, PdfSignatureMetadata, sign_pdf
+from pyhanko.sign import SimpleSigner, PdfSigner, PdfSignatureMetadata
 from pyhanko.sign.fields import SigSeedSubFilter, SigFieldSpec, VisibleSigSettings
 from pyhanko.sign.timestamps import HTTPTimeStamper
 from pyhanko.pdf_utils.reader import PdfFileReader
@@ -37,6 +38,7 @@ from app.models.validators import (
     validate_pem_private_key,
     extract_certificate_subject
 )
+from app.services.tsa_trust import TSATrustManager
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +81,38 @@ class SignerService:
         self._certificate: Optional[x509.Certificate] = None
         self._private_key: Optional[Union[rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey]] = None
         self._cert_chain: Optional[list] = None
+        self._tsa_trust_initialized: bool = False
+    
+    async def _ensure_tsa_trust_initialized(self, tsa_url: Optional[str] = None) -> bool:
+        """Ensure TSA trust is initialized for the given TSA URL"""
+        if self._tsa_trust_initialized:
+            return True
+            
+        try:
+            effective_tsa_url = tsa_url or self.settings.TSA_URL
+            if not effective_tsa_url:
+                logger.warning("No TSA URL configured, skipping trust initialization")
+                return False
+                
+            logger.info(f"Initializing TSA trust for: {effective_tsa_url}")
+            
+            # Use TSA trust manager to build trust
+            trust_dir = self.settings.TRUST_ANCHORS_DIR or "/trust"
+            async with TSATrustManager(trust_dir) as trust_manager:
+                results = await trust_manager.build_trust_for_providers([effective_tsa_url])
+                
+                success = results.get(effective_tsa_url, False)
+                if success:
+                    logger.info(f"TSA trust successfully initialized for {effective_tsa_url}")
+                    self._tsa_trust_initialized = True
+                    return True
+                else:
+                    logger.warning(f"Failed to initialize TSA trust for {effective_tsa_url}")
+                    return False
+                    
+        except Exception as e:
+            logger.error(f"Error initializing TSA trust: {e}")
+            return False
         
     def _mask_sensitive_data(self, data: str, mask_char: str = "*") -> str:
         """Mask sensitive data in logs"""
@@ -159,7 +193,7 @@ class SignerService:
     def _load_root_certificate(self) -> Optional[x509.Certificate]:
         """Load root CA certificate"""
         try:
-            root_path = ".keys/root.pem"
+            root_path = "/keys/root.pem"
             if os.path.exists(root_path):
                 with open(root_path, 'rb') as f:
                     cert_data = f.read()
@@ -194,34 +228,103 @@ class SignerService:
             ):
                 return False
             
-            # Validate key strength
+            # Enhanced key strength validation with detailed error messages
             if isinstance(key, rsa.RSAPrivateKey):
                 key_size = key.key_size
                 if key_size < 2048:
-                    logger.warning(f"RSA key size {key_size} is below recommended minimum of 2048 bits")
-                    if key_size < 1024:
-                        raise KeyError(f"RSA key size {key_size} is too small (minimum 1024 bits)")
+                    error_msg = f"RSA key size {key_size} bits is insufficient for PAdES compliance. Minimum required: 2048 bits."
+                    logger.error(error_msg)
+                    raise KeyError(error_msg)
+                elif key_size < 3072:
+                    logger.warning(f"RSA key size {key_size} bits meets minimum requirements but consider upgrading to 3072+ bits for enhanced security")
+                else:
+                    logger.info(f"RSA key size {key_size} bits is excellent for PAdES compliance")
             
             elif isinstance(key, ec.EllipticCurvePrivateKey):
                 curve_name = key.curve.name
-                if curve_name not in ['secp256r1', 'secp384r1', 'secp521r1']:
-                    logger.warning(f"Elliptic curve {curve_name} may not be optimal for PAdES")
+                if curve_name in ['secp256r1', 'P-256']:
+                    logger.info(f"ECDSA curve {curve_name} meets PAdES requirements (P-256 equivalent)")
+                elif curve_name in ['secp384r1', 'P-384']:
+                    logger.info(f"ECDSA curve {curve_name} exceeds PAdES requirements (P-384)")
+                elif curve_name in ['secp521r1', 'P-521']:
+                    logger.info(f"ECDSA curve {curve_name} exceeds PAdES requirements (P-521)")
+                else:
+                    error_msg = f"ECDSA curve {curve_name} is not recommended for PAdES. Use P-256, P-384, or P-521 curves."
+                    logger.error(error_msg)
+                    raise KeyError(error_msg)
+            else:
+                error_msg = f"Unsupported key type: {type(key).__name__}. Only RSA and ECDSA keys are supported for PAdES."
+                logger.error(error_msg)
+                raise KeyError(error_msg)
             
             return True
             
         except Exception as e:
             logger.error(f"Certificate-key pair validation failed: {e}")
-            return False
+            raise  # Re-raise the exception to preserve the specific error type
+    
+    def _validate_signing_certificate(self, cert: x509.Certificate) -> Tuple[bool, Optional[str]]:
+        """Validate that certificate is suitable for signing
+        
+        Returns:
+            Tuple of (is_valid, error_message)
+        """
+        try:
+            # Check if certificate is expired
+            from datetime import datetime, timezone
+            now = datetime.now(timezone.utc)
+            
+            if cert.not_valid_after_utc < now:
+                return False, f"Certificate expired on {cert.not_valid_after_utc}"
+            
+            if cert.not_valid_before_utc > now:
+                return False, f"Certificate not yet valid (starts {cert.not_valid_before_utc})"
+            
+            # Check key usage for digital signature
+            try:
+                key_usage = cert.extensions.get_extension_for_oid(
+                    x509.oid.ExtensionOID.KEY_USAGE
+                ).value
+                
+                if not key_usage.digital_signature:
+                    return False, "Certificate does not have digital signature capability"
+                    
+            except x509.ExtensionNotFound:
+                # If no key usage extension, we can proceed (not ideal but allowed)
+                logger.warning("Certificate has no key usage extension")
+            
+            # Check if it's a CA certificate being used for signing
+            try:
+                basic_constraints = cert.extensions.get_extension_for_oid(
+                    x509.oid.ExtensionOID.BASIC_CONSTRAINTS
+                ).value
+                
+                if basic_constraints.ca:
+                    logger.warning("Using a CA certificate for document signing")
+                    
+            except x509.ExtensionNotFound:
+                pass  # No basic constraints is fine
+            
+            return True, None
+            
+        except Exception as e:
+            return False, f"Certificate validation error: {e}"
     
     def _create_signer(self, cert_pem: Optional[str] = None, key_pem: Optional[str] = None, 
                        key_passphrase: Optional[str] = None) -> SimpleSigner:
-        """Create pyHanko signer from PEM data or file paths"""
+        """Create pyHanko signer from PEM data or file paths with validation"""
         
         # Determine source of certificate and key
         if cert_pem and key_pem:
             # Use PEM strings from request
             logger.info("Using certificate and key from request")
             cert = x509.load_pem_x509_certificate(cert_pem.encode())
+            
+            # Validate certificate for signing
+            is_valid, error_msg = self._validate_signing_certificate(cert)
+            if not is_valid:
+                raise CertificateError(f"Certificate validation failed: {error_msg}")
+            
             key = load_pem_private_key(key_pem.encode(), password=key_passphrase.encode() if key_passphrase else None)
             chain = []
             
@@ -233,9 +336,9 @@ class SignerService:
                 raise SignerServiceError("Certificate and key paths not configured")
             
             # Load your new certificate structure
-            cert = self._load_certificate_from_file(".keys/myCert.pem")  # Your leaf certificate
+            cert = self._load_certificate_from_file(self.settings.CERT_PEM_PATH)  # Your leaf certificate
             key = self._load_private_key_from_file(self.settings.KEY_PEM_PATH, key_passphrase)
-            chain = self._load_certificate_chain(".keys/intermediate.pem")  # Intermediate certificate
+            chain = self._load_certificate_chain(self.settings.CHAIN_PEM_PATH)  # Intermediate certificate
         
         # Validate certificate-key pair
         if not self._validate_certificate_key_pair(cert, key):
@@ -262,10 +365,19 @@ class SignerService:
                 None
             )
             
+            # Convert chain certificates to ASN.1 format if present
+            asn1_chain = None
+            if chain:
+                asn1_chain = []
+                for chain_cert in chain:
+                    chain_der = chain_cert.public_bytes(serialization.Encoding.DER)
+                    asn1_chain_cert = asn1x509.Certificate.load(chain_der)
+                    asn1_chain.append(asn1_chain_cert)
+            
             signer = SimpleSigner(
                 signing_cert=asn1_cert,
                 signing_key=asn1_key,
-                cert_registry=chain if chain else None
+                cert_registry=asn1_chain
             )
             
             logger.info(f"Created signer with certificate: {extract_certificate_subject(cert.public_bytes(serialization.Encoding.PEM).decode())}")
@@ -352,7 +464,7 @@ class SignerService:
     
 
     
-    def _perform_pdf_signing(self, pdf_data: bytes, profile: PAdESProfile, digest_algo: DigestAlgorithm,
+    async def _perform_pdf_signing(self, pdf_data: bytes, profile: PAdESProfile, digest_algo: DigestAlgorithm,
                              visible_sig: Optional[VisibleSignature] = None, 
                              tsa_timestamper: Optional[HTTPTimeStamper] = None,
                              validation_context: Optional[ValidationContext] = None,
@@ -360,12 +472,12 @@ class SignerService:
                              contact_info: Optional[str] = None, field_name: str = "Signature1",
                              transfer_note_org: Optional[str] = None,
                              transfer_note_statement: Optional[str] = None,
-                             transfer_note_server: Optional[str] = None) -> bytes:
+                             transfer_note_server: Optional[str] = None) -> Tuple[bytes, PAdESProfile, list]:
         """
-        Perform actual PDF signing using pyHanko
+        Perform actual PDF signing using pyHanko with graceful degradation
         
         Returns:
-            Signed PDF data as bytes
+            Tuple of (signed_pdf_data, effective_profile, warnings)
         """
         
         try:
@@ -421,24 +533,173 @@ class SignerService:
                         logger.info(f"Signature size: {sig_rect[2]-sig_rect[0]:.0f}x{sig_rect[3]-sig_rect[1]:.0f} points")
                         logger.info(f"Using pyHanko's default visible signature appearance with custom sizing")
                     
-                    # Perform the signing using SimpleSigner with proper signature field specification
-                    with open(output_file_path, 'wb') as output_stream:
-                        sign_pdf(
-                            pdf_writer,
-                            output=output_stream,
-                            signer=self._signer,
-                            signature_meta=signature_meta,
-                            timestamper=tsa_timestamper if profile in [PAdESProfile.B_T, PAdESProfile.B_LTA] else None,
-                            # Pass the signature field specification for visible signatures
-                            new_field_spec=sig_field_spec if visible_sig else None
-                        )
+                    # Initialize tracking variables
+                    effective_profile = profile
+                    signing_warnings = []
+                    
+                    # Create PdfSigner instance for proper async/sync handling
+                    pdf_signer = PdfSigner(
+                        signature_meta,
+                        signer=self._signer,
+                        timestamper=tsa_timestamper if profile in [PAdESProfile.B_T, PAdESProfile.B_LTA] else None,
+                        new_field_spec=sig_field_spec if visible_sig else None
+                    )
+                    
+                    # Perform the signing using PdfSigner with asyncio.to_thread to avoid event loop conflicts
+                    
+                    # For B-LTA, wrap in try/catch to handle LTV embedding failures with enhanced error detection
+                    if profile == PAdESProfile.B_LTA:
+                        try:
+                            # Use asyncio.to_thread for synchronous PDF signing
+                            await asyncio.to_thread(
+                                self._execute_pdf_signing,
+                                pdf_signer, 
+                                pdf_writer,
+                                output_file_path
+                            )
+                        except Exception as e:
+                            error_str = str(e).lower()
+                            
+                            # Enhanced error pattern detection for B-LTA to B-T fallback
+                            ltv_failure_patterns = [
+                                "invalid literal for int() with base 10: ''",  # FreeTSA malformed certificate
+                                "no issuer matching",  # Trust anchor not found
+                                "certificate verification failed",  # General cert validation failure
+                                "validation context",  # ValidationContext issues
+                                "ltv",  # Any LTV-related error
+                                "revocation",  # OCSP/CRL issues
+                                "trust anchor",  # Trust anchor issues
+                                "certificate chain",  # Chain building issues
+                                "tsa certificate",  # TSA cert issues
+                                "timestamp verification",  # TSA verification issues
+                                "asn1 decode error",  # Certificate parsing issues
+                                "malformed certificate",  # Cert format issues
+                                "certificate not trusted",  # Trust issues
+                                "unable to get local issuer certificate",  # OpenSSL trust issue
+                            ]
+                            
+                            # Check if this is an LTV-related failure
+                            is_ltv_failure = any(pattern in error_str for pattern in ltv_failure_patterns)
+                            
+                            if is_ltv_failure:
+                                logger.warning(f"LTV embedding failed, attempting B-T fallback: {e}")
+                                logger.info(f"Error pattern matched for LTV failure: {error_str[:100]}...")
+                                
+                                # Need to recreate the PDF writer and signer for B-T (no LTV)
+                                with open(input_file_path, 'rb') as pdf_file:
+                                    pdf_reader_fallback = PdfFileReader(pdf_file)
+                                    pdf_writer_fallback = IncrementalPdfFileWriter(pdf_file)
+                                    
+                                    # Update signature metadata for B-T (no LTV validation)
+                                    signature_meta_fallback = self._create_pdf_signature_metadata(
+                                        PAdESProfile.B_T, digest_algo, visible_sig, None,  # No validation context
+                                        reason, location, contact_info, field_name,
+                                        transfer_note_org, transfer_note_statement, transfer_note_server
+                                    )
+                                    
+                                    # Create new PdfSigner for B-T profile
+                                    pdf_signer_fallback = PdfSigner(
+                                        signature_meta_fallback,
+                                        signer=self._signer,
+                                        timestamper=tsa_timestamper,  # Keep TSA for B-T
+                                        new_field_spec=sig_field_spec if visible_sig else None
+                                    )
+                                    
+                                    # Sign with B-T profile instead using asyncio.to_thread
+                                    await asyncio.to_thread(
+                                        self._execute_pdf_signing,
+                                        pdf_signer_fallback,
+                                        pdf_writer_fallback,
+                                        output_file_path
+                                    )
+                                
+                                # Update effective profile and add warning
+                                effective_profile = PAdESProfile.B_T
+                                signing_warnings.append(f"LTV embedding failed ({e.__class__.__name__}), automatically degraded to B-T profile")
+                                logger.info("Successfully recovered with B-T profile after LTV failure")
+                            else:
+                                # Re-raise exceptions that aren't LTV-related
+                                logger.error(f"Non-LTV signing error, re-raising: {e}")
+                                raise
+                    else:
+                        # For non-B-LTA profiles, sign normally using asyncio.to_thread with TSA fallback
+                        try:
+                            await asyncio.to_thread(
+                                self._execute_pdf_signing,
+                                pdf_signer,
+                                pdf_writer,
+                                output_file_path
+                            )
+                        except Exception as e:
+                            error_str = str(e).lower()
+                            
+                            # For B-T profiles, handle TSA failures by falling back to B-B
+                            if profile == PAdESProfile.B_T:
+                                tsa_failure_patterns = [
+                                    "timestamp",  # Any timestamp-related error
+                                    "tsa",  # TSA-related errors
+                                    "connection",  # Network connection issues
+                                    "timeout",  # Request timeout
+                                    "http",  # HTTP errors
+                                    "ssl",  # SSL/TLS errors
+                                    "certificate verify failed",  # SSL cert verification
+                                    "name resolution",  # DNS issues
+                                    "server error",  # Server-side errors
+                                    "bad response",  # Malformed TSA response
+                                ]
+                                
+                                is_tsa_failure = any(pattern in error_str for pattern in tsa_failure_patterns)
+                                
+                                if is_tsa_failure:
+                                    logger.warning(f"TSA failure for B-T profile, attempting B-B fallback: {e}")
+                                    
+                                    # Recreate without timestamper for B-B
+                                    with open(input_file_path, 'rb') as pdf_file:
+                                        pdf_reader_fallback = PdfFileReader(pdf_file)
+                                        pdf_writer_fallback = IncrementalPdfFileWriter(pdf_file)
+                                        
+                                        # Update signature metadata for B-B (no TSA, no LTV)
+                                        signature_meta_fallback = self._create_pdf_signature_metadata(
+                                            PAdESProfile.B_B, digest_algo, visible_sig, None,
+                                            reason, location, contact_info, field_name,
+                                            transfer_note_org, transfer_note_statement, transfer_note_server
+                                        )
+                                        
+                                        # Create new PdfSigner for B-B profile (no timestamper)
+                                        pdf_signer_fallback = PdfSigner(
+                                            signature_meta_fallback,
+                                            signer=self._signer,
+                                            timestamper=None,  # No TSA for B-B
+                                            new_field_spec=sig_field_spec if visible_sig else None
+                                        )
+                                        
+                                        # Sign with B-B profile instead
+                                        await asyncio.to_thread(
+                                            self._execute_pdf_signing,
+                                            pdf_signer_fallback,
+                                            pdf_writer_fallback,
+                                            output_file_path
+                                        )
+                                    
+                                    # Update effective profile and add warning
+                                    effective_profile = PAdESProfile.B_B
+                                    signing_warnings.append(f"TSA failure ({e.__class__.__name__}), automatically degraded to B-B profile")
+                                    logger.info("Successfully recovered with B-B profile after TSA failure")
+                                else:
+                                    # Re-raise non-TSA exceptions for B-T
+                                    logger.error(f"Non-TSA signing error for B-T, re-raising: {e}")
+                                    raise
+                            else:
+                                # For B-B and B-LT profiles, re-raise exceptions as-is
+                                logger.error(f"Signing error for {profile.value} profile: {e}")
+                                raise
                 
                 # Read the signed PDF
                 with open(output_file_path, 'rb') as signed_file:
                     signed_pdf_data = signed_file.read()
                 
-                logger.info(f"PDF signing successful: input_size={len(pdf_data)}, output_size={len(signed_pdf_data)}")
-                return signed_pdf_data
+                logger.info(f"PDF signing successful: input_size={len(pdf_data)}, output_size={len(signed_pdf_data)}, effective_profile={effective_profile.value}")
+                return signed_pdf_data, effective_profile, signing_warnings
                 
             finally:
                 # Clean up temporary files with retry for Windows file locking
@@ -498,106 +759,299 @@ class SignerService:
     # _embed_transfer_note method removed - no longer used
     
     def _create_tsa_timestamper(self, tsa_url: Optional[str] = None) -> Optional[HTTPTimeStamper]:
-        """Create TSA timestamper if TSA is available"""
+        """Create TSA timestamper with proper timeout configuration"""
         url = tsa_url or self.settings.TSA_URL
         
         try:
-            timestamper = HTTPTimeStamper(url)
-            # Test TSA availability
-            # TODO: Add actual TSA test
-            logger.info(f"TSA timestamper created for: {url}")
+            # Note: pyHanko HTTPTimeStamper doesn't support cert_req parameter directly
+            # Certificate inclusion is handled by the TSA server configuration and
+            # our validation context should have the TSA certificates loaded
+            timestamper = HTTPTimeStamper(
+                url,
+                timeout=30,      # Reasonable timeout for TSA requests
+                https=url.startswith('https://')  # Enforce HTTPS if URL uses it
+            )
+            logger.info(f"TSA timestamper created for: {url} (timeout=30s)")
             return timestamper
             
         except Exception as e:
             logger.warning(f"Failed to create TSA timestamper for {url}: {e}")
             return None
     
-    def _create_validation_context(self) -> Optional[ValidationContext]:
-        """Create validation context for LTV profiles if available"""
+    def _create_validation_context(self, tsa_url: Optional[str] = None) -> Optional[ValidationContext]:
+        """Create validation context for LTV profiles dynamically based on TSA URL with comprehensive debugging"""
         try:
-            # Create a proper validation context with your CA certificate chain
+            effective_tsa_url = tsa_url or self.settings.TSA_URL
+            logger.info(f"Creating validation context for TSA: {effective_tsa_url}")
             
             # Load root CA as trust anchor
             root_cert = self._load_root_certificate()
+            trust_roots = []
+            
             if not root_cert:
                 logger.warning("Root CA not available, falling back to development mode")
                 # Fallback: use leaf certificate as trust root (development mode)
                 if self._certificate:
                     cert_der = self._certificate.public_bytes(serialization.Encoding.DER)
-                    trust_roots = [asn1x509.Certificate.load(cert_der)]
+                    trust_root = asn1x509.Certificate.load(cert_der)
+                    trust_roots = [trust_root]
+                    logger.warning(f"Using leaf certificate as trust root: Subject={trust_root.subject.human_friendly}")
                 else:
+                    logger.error("No certificate available for trust root")
                     return None
             else:
                 # Use proper root CA as trust anchor
                 root_der = root_cert.public_bytes(serialization.Encoding.DER)
-                trust_roots = [asn1x509.Certificate.load(root_der)]
+                trust_root = asn1x509.Certificate.load(root_der)
+                trust_roots = [trust_root]
+                logger.info(f"Using root CA as trust anchor: Subject={trust_root.subject.human_friendly}")
+                logger.debug(f"Root CA Issuer: {trust_root.issuer.human_friendly}")
             
             # Add intermediate certificates if available
             other_certs = []
             if self._cert_chain:
-                for chain_cert in self._cert_chain:
+                logger.info(f"Adding {len(self._cert_chain)} intermediate certificates to other_certs")
+                for i, chain_cert in enumerate(self._cert_chain):
                     try:
                         chain_der = chain_cert.public_bytes(serialization.Encoding.DER)
                         chain_asn1 = asn1x509.Certificate.load(chain_der)
                         other_certs.append(chain_asn1)
+                        logger.info(f"Added intermediate cert {i}: Subject={chain_asn1.subject.human_friendly}")
+                        logger.debug(f"Intermediate cert {i} Issuer: {chain_asn1.issuer.human_friendly}")
                     except Exception as e:
-                        logger.warning(f"Failed to convert chain certificate: {e}")
+                        logger.warning(f"Failed to convert chain certificate {i}: {e}")
+            else:
+                logger.info("No intermediate certificates available")
             
-            # Add FreeTSA certificates for B-LTA support
-            freetsa_certs = self._load_freetsa_certificates()
-            if freetsa_certs:
-                other_certs.extend(freetsa_certs)
-                logger.info(f"Added {len(freetsa_certs)} FreeTSA certificates to validation context")
+            # Dynamically load TSA certificates based on the TSA URL being used
+            logger.info(f"Loading TSA certificates for URL: {effective_tsa_url}")
+            tsa_certs = self._load_tsa_certificates_for_url(effective_tsa_url)
+            
+            if tsa_certs:
+                logger.info(f"Processing {len(tsa_certs)} TSA certificates")
+                # Determine which certificates should be trust anchors vs other certs
+                for i, cert_info in enumerate(tsa_certs):
+                    cert_asn1 = cert_info['cert_asn1']
+                    cert_type = cert_info['type']
+                    provider = cert_info['provider']
+                    cert_path = cert_info['path']
+                    
+                    logger.info(f"TSA cert {i}: type={cert_type}, provider={provider}, path={os.path.basename(cert_path)}")
+                    logger.info(f"TSA cert {i} Subject: {cert_asn1.subject.human_friendly}")
+                    logger.info(f"TSA cert {i} Issuer: {cert_asn1.issuer.human_friendly}")
+                    
+                    # Re-evaluate certificate purpose using enhanced detection
+                    cert_purpose = self._determine_cert_purpose(cert_asn1, cert_path)
+                    logger.info(f"TSA cert {i} determined purpose: {cert_purpose} (original type: {cert_type})")
+                    
+                    if cert_purpose == 'trust_root':
+                        # CA certificates go to trust roots
+                        trust_roots.append(cert_asn1)
+                        logger.info(f"Added {provider} certificate to trust_roots: {cert_asn1.subject.human_friendly}")
+                    else:
+                        # TSA certificates go to other certs
+                        other_certs.append(cert_asn1)
+                        logger.info(f"Added {provider} certificate to other_certs: {cert_asn1.subject.human_friendly}")
+            else:
+                logger.warning(f"No TSA certificates found for {effective_tsa_url}")
+            
+            # Log final validation context configuration for debugging
+            logger.info("=== VALIDATION CONTEXT DEBUG INFO ===")
+            logger.info(f"trust_roots count: {len(trust_roots)}")
+            for i, tr in enumerate(trust_roots):
+                logger.info(f"  trust_root[{i}]: {tr.subject.human_friendly}")
+                logger.debug(f"  trust_root[{i}] issuer: {tr.issuer.human_friendly}")
+            
+            logger.info(f"other_certs count: {len(other_certs)}")
+            for i, oc in enumerate(other_certs):
+                logger.info(f"  other_cert[{i}]: {oc.subject.human_friendly}")
+                logger.debug(f"  other_cert[{i}] issuer: {oc.issuer.human_friendly}")
+            
+            logger.info(f"allow_fetching: {self.settings.ALLOW_FETCHING}")
+            logger.info("=== END VALIDATION CONTEXT DEBUG ===")
             
             # Create proper validation context
             validation_context = ValidationContext(
-                trust_roots=trust_roots,  # Root CA as trust anchor
+                trust_roots=trust_roots,
                 allow_fetching=self.settings.ALLOW_FETCHING,
-                other_certs=other_certs,  # Include intermediate certificates + FreeTSA
+                other_certs=other_certs,
                 crls=[],  # Empty for now
                 ocsps=[],  # Empty for now
             )
             
-            logger.info(f"Created validation context with {len(trust_roots)} trust root(s) and {len(other_certs)} other certificates")
+            logger.info(f"Successfully created validation context for {effective_tsa_url}")
             return validation_context
             
         except Exception as e:
-            logger.warning(f"Failed to create validation context: {e}")
+            logger.error(f"Failed to create validation context for {tsa_url or self.settings.TSA_URL}: {e}")
+            import traceback
+            logger.debug(f"Validation context creation traceback: {traceback.format_exc()}")
             return None
     
-    def _load_freetsa_certificates(self) -> list:
-        """Load FreeTSA certificates for TSA validation"""
-        freetsa_certs = []
+    def _load_tsa_certificates_for_url(self, tsa_url: str) -> list:
+        """Load TSA certificates dynamically based on the specific TSA URL being used"""
+        tsa_certs = []
         
         try:
-            # Load FreeTSA CA certificate
-            freetsa_ca_path = ".keys/freetsa_ca.pem"
-            if os.path.exists(freetsa_ca_path):
-                with open(freetsa_ca_path, 'rb') as f:
-                    ca_data = f.read()
-                
-                ca_cert = x509.load_pem_x509_certificate(ca_data)
-                ca_der = ca_cert.public_bytes(serialization.Encoding.DER)
-                ca_asn1 = asn1x509.Certificate.load(ca_der)
-                freetsa_certs.append(ca_asn1)
-                logger.info("Loaded FreeTSA CA certificate")
+            from urllib.parse import urlparse
             
-            # Load FreeTSA TSA certificate
-            freetsa_tsa_path = ".keys/freetsa_tsa.pem"
-            if os.path.exists(freetsa_tsa_path):
-                with open(freetsa_tsa_path, 'rb') as f:
-                    tsa_data = f.read()
-                
-                tsa_cert = x509.load_pem_x509_certificate(tsa_data)
-                tsa_der = tsa_cert.public_bytes(serialization.Encoding.DER)
-                tsa_asn1 = asn1x509.Certificate.load(tsa_der)
-                freetsa_certs.append(tsa_asn1)
-                logger.info("Loaded FreeTSA TSA certificate")
+            # Parse TSA URL to get hostname
+            parsed_url = urlparse(tsa_url)
+            tsa_hostname = parsed_url.hostname
             
+            if not tsa_hostname:
+                logger.warning(f"Could not parse hostname from TSA URL: {tsa_url}")
+                return []
+            
+            # Get trust directory from settings
+            trust_dir = self.settings.TRUST_ANCHORS_DIR or "/trust"
+            logger.info(f"Loading TSA certificates for {tsa_hostname} from {trust_dir}")
+            
+            # Look for TSA certificates by pattern
+            import glob
+            
+            # Search for TSA certificates specific to this TSA provider
+            tsa_patterns = [
+                f"{trust_dir}/tsa_{tsa_hostname}_*.pem",  # Provider-specific certificates
+                f"{trust_dir}/tsa_*.pem",                  # General TSA certificates
+            ]
+            
+            # Add provider-specific patterns
+            if "freetsa.org" in tsa_hostname:
+                tsa_patterns.extend([
+                    f"{trust_dir}/freetsa*.pem",
+                    f"{trust_dir}/freetsa*.cer",
+                ])
+            elif "rfc3161.ai.moda" in tsa_hostname:
+                tsa_patterns.extend([
+                    f"{trust_dir}/rfc3161*.pem",
+                    f"{trust_dir}/moda*.pem",
+                ])
+            
+            certificate_files = []
+            for pattern in tsa_patterns:
+                certificate_files.extend(glob.glob(pattern))
+            
+            # Remove duplicates and load certificates
+            loaded_count = 0
+            for cert_path in set(certificate_files):
+                try:
+                    with open(cert_path, 'rb') as f:
+                        cert_data = f.read()
+                    
+                    # Try PEM format first
+                    try:
+                        cert = x509.load_pem_x509_certificate(cert_data)
+                        cert_der = cert.public_bytes(serialization.Encoding.DER)
+                        cert_asn1 = asn1x509.Certificate.load(cert_der)
+                    except:
+                        # Try DER format
+                        cert_asn1 = asn1x509.Certificate.load(cert_data)
+                    
+                    # Determine certificate type based on filename and certificate properties
+                    cert_type = self._determine_cert_purpose(cert_asn1, cert_path)
+                    provider = self._determine_tsa_provider(cert_path, tsa_hostname)
+                    
+                    tsa_certs.append({
+                        'cert_asn1': cert_asn1,
+                        'type': cert_type,  # Keep for backward compatibility
+                        'purpose': cert_type,  # New purpose field
+                        'provider': provider,
+                        'path': cert_path
+                    })
+                    
+                    loaded_count += 1
+                    logger.info(f"Loaded TSA certificate: {os.path.basename(cert_path)} (type: {cert_type}, provider: {provider})")
+                    
+                    # Log certificate details for debugging
+                    subject = cert_asn1.subject.human_friendly
+                    issuer = cert_asn1.issuer.human_friendly
+                    logger.debug(f"Certificate Subject: {subject}")
+                    logger.debug(f"Certificate Issuer: {issuer}")
+                    
+                except Exception as e:
+                    logger.warning(f"Failed to load certificate {cert_path}: {e}")
+            
+            logger.info(f"Successfully loaded {loaded_count} TSA certificates for {tsa_hostname}")
+                    
         except Exception as e:
-            logger.warning(f"Failed to load FreeTSA certificates: {e}")
+            logger.error(f"Error loading TSA certificates for {tsa_url}: {e}")
         
-        return freetsa_certs
+        return tsa_certs
+    
+    def _determine_cert_purpose(self, cert_asn1, cert_source: str) -> str:
+        """Determine if certificate should be trust_root or other_cert"""
+        
+        # Check Basic Constraints extension
+        if self._is_ca_certificate(cert_asn1):
+            # Further check if it's a root CA (self-signed)
+            if self._is_self_signed(cert_asn1):
+                return 'trust_root'
+            else:
+                # Intermediate CA goes to other_certs
+                return 'other_cert'
+        
+        # Check Extended Key Usage for timestamping
+        if self._has_timestamping_eku(cert_asn1):
+            return 'other_cert'
+        
+        # Check source URL patterns
+        source_lower = cert_source.lower()
+        if any(pattern in source_lower for pattern in ['cacert', 'root', 'ca.pem']):
+            return 'trust_root'
+        elif any(pattern in source_lower for pattern in ['tsa', 'timestamp']):
+            return 'other_cert'
+        
+        return 'other_cert'  # Conservative default
+    
+    def _is_ca_certificate(self, cert_asn1) -> bool:
+        """Check if certificate has CA basic constraints"""
+        try:
+            extensions = cert_asn1['tbs_certificate']['extensions']
+            if extensions:
+                for ext in extensions:
+                    if ext['extn_id'].dotted == '2.5.29.19':  # Basic Constraints OID
+                        basic_constraints = ext['extn_value'].parsed
+                        return basic_constraints.get('ca', False)
+        except Exception:
+            pass
+        return False
+    
+    def _is_self_signed(self, cert_asn1) -> bool:
+        """Check if certificate is self-signed (issuer == subject)"""
+        try:
+            return cert_asn1.subject == cert_asn1.issuer
+        except Exception:
+            return False
+    
+    def _has_timestamping_eku(self, cert_asn1) -> bool:
+        """Check if certificate has timestamping extended key usage"""
+        try:
+            extensions = cert_asn1['tbs_certificate']['extensions']
+            if extensions:
+                for ext in extensions:
+                    if ext['extn_id'].dotted == '2.5.29.37':  # Extended Key Usage OID
+                        eku = ext['extn_value'].parsed
+                        # Timestamping OID: 1.3.6.1.5.5.7.3.8
+                        return '1.3.6.1.5.5.7.3.8' in [str(usage) for usage in eku]
+        except Exception:
+            pass
+        return False
+    
+    def _determine_tsa_provider(self, cert_source: str, tsa_hostname: str) -> str:
+        """Determine TSA provider from certificate source and hostname"""
+        source_lower = cert_source.lower()
+        
+        if "freetsa" in source_lower or "freetsa.org" in tsa_hostname:
+            return "FreeTSA"
+        elif "rfc3161" in source_lower or "moda" in source_lower or "rfc3161.ai.moda" in tsa_hostname:
+            return "RFC3161.ai.moda"
+        elif "globalsign" in source_lower:
+            return "GlobalSign"
+        elif "digicert" in source_lower:
+            return "DigiCert"
+        else:
+            return f"TSA-{tsa_hostname}"
     
     def _determine_effective_profile(self, requested_profile: PAdESProfile, 
                                    tsa_available: bool, ltv_available: bool) -> Tuple[PAdESProfile, list]:
@@ -644,6 +1098,11 @@ class SignerService:
                 # and proper cleanup mechanisms
                 logger.debug("Clearing private key from memory")
                 self._private_key = None
+    
+    def _execute_pdf_signing(self, pdf_signer, pdf_writer, output_path: str) -> None:
+        """Execute PDF signing in a synchronous context (for use in thread executor)"""
+        with open(output_path, 'wb') as output_stream:
+            pdf_signer.sign_pdf(pdf_writer, output=output_stream)
     
     def _calculate_signature_position(self, visible_sig: VisibleSignature, page_width: float, page_height: float) -> Tuple[float, float, float, float]:
         """
@@ -727,7 +1186,7 @@ class SignerService:
     
     # Legacy appearance creation method removed - now using pyHanko's built-in capabilities
     
-    def sign_pdf(self, pdf_data: bytes, profile: PAdESProfile, digest_algo: DigestAlgorithm,
+    async def sign_pdf(self, pdf_data: bytes, profile: PAdESProfile, digest_algo: DigestAlgorithm,
                  cert_pem: Optional[str] = None, key_pem: Optional[str] = None,
                  key_passphrase: Optional[str] = None, visible_sig: Optional[VisibleSignature] = None,
                  tsa_url: Optional[str] = None,
@@ -748,12 +1207,15 @@ class SignerService:
                 # Create signer
                 self._signer = self._create_signer(cert_pem, key_pem, key_passphrase)
                 
+                # Ensure TSA trust is initialized before creating TSA timestamper and validation context
+                await self._ensure_tsa_trust_initialized(tsa_url)
+                
                 # Check TSA availability
                 tsa_timestamper = self._create_tsa_timestamper(tsa_url)
                 tsa_available = tsa_timestamper is not None
                 
-                # Check LTV availability
-                validation_context = self._create_validation_context()
+                # Check LTV availability with dynamic TSA trust based on requested TSA URL
+                validation_context = self._create_validation_context(tsa_url)
                 ltv_available = validation_context is not None
                 
                 # Determine effective profile
@@ -770,18 +1232,21 @@ class SignerService:
                 resolved_server = transfer_note_server or self.settings.TRANSFER_NOTE_SERVER
                 
                 # Perform actual PDF signing with the cleaned PDF data
-                signed_pdf_data = self._perform_pdf_signing(
+                signed_pdf_data, actual_profile, signing_warnings = await self._perform_pdf_signing(
                     cleaned_pdf_data, effective_profile, digest_algo, visible_sig, tsa_timestamper,
                     validation_context, reason, location, contact_info, field_name,
                     resolved_org, resolved_statement, resolved_server
                 )
                 
+                # Merge any warnings from signing
+                all_warnings = warnings + signing_warnings
+                
                 # Prepare result
                 result = {
                     'signed_pdf': signed_pdf_data,
                     'profile_requested': profile.value,
-                    'profile_effective': effective_profile.value,
-                    'warnings': warnings,
+                    'profile_effective': actual_profile.value,
+                    'warnings': all_warnings if all_warnings else [],
                     'tsa_available': tsa_available,
                     'ltv_available': ltv_available,
                     'signer_subject': extract_certificate_subject(
@@ -791,7 +1256,7 @@ class SignerService:
                     ) if self._certificate else 'Unknown'
                 }
                 
-                logger.info(f"PDF signing completed: {profile.value} → {effective_profile.value}")
+                logger.info(f"PDF signing completed: {profile.value} → {actual_profile.value}")
                 return result
                 
             except Exception as e:

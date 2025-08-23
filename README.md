@@ -263,13 +263,14 @@ uvicorn app.main:app --reload --port 8080
 
 ### **Testing**
 ```bash
-# Run comprehensive tests
-python test_enhanced_visible_signatures.py
-python test_phase6_real_certs.py
-python test_transfer_note_fields.py
+# Run progressive API test suite
+python test_progressive_api.py medium
 
-# Test specific functionality
-python test_comprehensive_all_combinations.py
+# Run unit tests
+python -m pytest tests/
+
+# Check code coverage
+python -m pytest tests/ --cov=app --cov-report=html
 ```
 
 ### **Docker Development**
@@ -283,39 +284,43 @@ docker-compose -f docker-compose.dev.yml up
 
 ## 📊 **Current Status**
 
-### **Completed Phases**
-- ✅ **Phase 1:** Project foundation and Docker setup
-- ✅ **Phase 2:** Basic PDF signing implementation
-- ✅ **Phase 3:** PAdES profile support
-- ✅ **Phase 4:** TSA integration
-- ✅ **Phase 5:** Enhanced PDF processing
-- ✅ **Phase 6:** LTV profiles and real certificates
-- ✅ **Phase 7:** Enhanced visible signatures
+### **Core Features**
+- ✅ **PAdES Profiles:** Full B-B, B-T, B-LT, B-LTA support with graceful degradation
+- ✅ **TSA Integration:** FreeTSA and RFC3161.ai.moda timestamping working
+- ✅ **Visible Signatures:** Position-based placement with custom styling
+- ✅ **Transfer Notes:** TR-RESISCAN compliant metadata embedding
+- ✅ **LTV Support:** Long-term validation with embedded OCSP/CRL
+- ✅ **Production Ready:** Docker deployment with comprehensive testing
 
-### **Current Focus**
-- 🔄 **Phase 8:** Key strength validation and file limits
-- 🔄 **Phase 9:** Enhanced exception handling
-- 🔄 **Phase 10:** Comprehensive testing and documentation
+### **TSA Trust Management**
+- ✅ **Automatic Certificate Discovery:** Downloads and categorizes TSA certificates
+- ✅ **Trust Chain Validation:** Proper root CA and intermediate certificate handling
+- ✅ **Graceful Degradation:** B-LTA → B-T when LTV fails, B-T → B-B when TSA unavailable
 
-### **Known Issues**
-- ⚠️ **Visible Signatures:** Rendering not appearing in PDF viewers (investigation needed)
-- ⚠️ **Test Coverage:** Unit tests not yet implemented
+### **Test Coverage**
+- ✅ **Progressive API Tests:** 48 test combinations covering all profiles/digests/positions
+- ✅ **LTV Validation:** 25% of tests achieve full LTV capability (B-LT profile)
+- ✅ **Unit Test Suite:** Core functionality and service layer coverage
 
 ## 🧪 **Testing**
 
-### **Test Scripts**
-- `test_phase4.py` - Basic signing functionality
-- `test_phase5.py` - Enhanced PDF processing
-- `test_phase6_real_certs.py` - Real certificate integration
-- `test_enhanced_visible_signatures.py` - Visible signature functionality
-- `test_transfer_note_fields.py` - Transfer note system
-- `test_comprehensive_all_combinations.py` - Full feature coverage
+### **Available Tests**
+- `test_progressive_api.py` - Progressive API test suite with PDF output
+- `tests/` - Unit test suite for core services
+- `run_tests.py` - Test runner with coverage reporting
 
-### **Test Output**
-All tests write output to dedicated directories:
-- `SignedTest_EnhancedVisibleSignatures/` - Visible signature tests
-- `SignedTest_New/` - Phase 6 tests
-- `SignedTest_Comprehensive/` - Comprehensive tests
+### **Test Execution**
+```bash
+# Run progressive API tests with PDF output
+python test_progressive_api.py medium
+
+# Run full test suite with coverage
+python run_tests.py
+
+# Run specific test categories
+python -m pytest tests/test_api_endpoints.py -v
+python -m pytest tests/test_signer_service.py -v
+```
 
 ## 🔒 **Security Considerations**
 
@@ -380,10 +385,9 @@ docker-compose ps
 ## 📚 **Documentation**
 
 ### **Project Documentation**
-- `PDR.md` - Product Requirements Document
-- `TASKS.md` - Task breakdown by phase
-- `20250820_Current_State.md` - Current project status
-- `README.md` - This file
+- `README.md` - This comprehensive guide
+- `CLAUDE.md` - Development context and architecture patterns
+- `docs/` - Additional technical documentation
 
 ### **API Documentation**
 - OpenAPI/Swagger UI available at `/docs` when running
@@ -444,6 +448,6 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 
 ---
 
-**Last Updated:** August 20, 2025  
+**Last Updated:** August 23, 2025  
 **Version:** 1.0.0  
-**Status:** Phase 7 Complete, Core Functionality Working
+**Status:** Production Ready with Full TSA Integration

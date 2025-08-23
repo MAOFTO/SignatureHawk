@@ -4,9 +4,10 @@ Custom validators for SignatureHawk models
 
 import base64
 import re
-from typing import Any, Optional
+from typing import Any, Optional, Union
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa, ec
 
 
 def validate_base64_pdf(pdf_data: str) -> bool:
@@ -45,6 +46,48 @@ def validate_pem_private_key(key_pem: str, passphrase: Optional[str] = None) -> 
         return True
     except Exception:
         return False
+
+
+def validate_key_strength(key_pem: str, passphrase: Optional[str] = None) -> tuple[bool, str]:
+    """
+    Validate cryptographic key strength for PAdES compliance
+    
+    Returns:
+        tuple: (is_valid, error_message)
+    """
+    try:
+        key_bytes = key_pem.encode('utf-8')
+        passphrase_bytes = passphrase.encode('utf-8') if passphrase else None
+        
+        # Load the private key
+        key = serialization.load_pem_private_key(key_bytes, password=passphrase_bytes)
+        
+        if isinstance(key, rsa.RSAPrivateKey):
+            # RSA key strength validation
+            key_size = key.key_size
+            if key_size < 2048:
+                return False, f"RSA key size {key_size} bits is insufficient. Minimum required: 2048 bits for PAdES compliance."
+            elif key_size < 3072:
+                return True, f"RSA key size {key_size} bits meets minimum requirements. Consider upgrading to 3072+ bits for enhanced security."
+            else:
+                return True, f"RSA key size {key_size} bits is excellent for PAdES compliance."
+                
+        elif isinstance(key, ec.EllipticCurvePrivateKey):
+            # ECDSA key strength validation
+            curve_name = key.curve.name
+            if curve_name in ['secp256r1', 'P-256']:
+                return True, f"ECDSA curve {curve_name} meets PAdES requirements (P-256 equivalent)."
+            elif curve_name in ['secp384r1', 'P-384']:
+                return True, f"ECDSA curve {curve_name} exceeds PAdES requirements (P-384)."
+            elif curve_name in ['secp521r1', 'P-521']:
+                return True, f"ECDSA curve {curve_name} exceeds PAdES requirements (P-521)."
+            else:
+                return False, f"ECDSA curve {curve_name} is not recommended for PAdES. Use P-256, P-384, or P-521 curves."
+        else:
+            return False, f"Unsupported key type: {type(key).__name__}. Only RSA and ECDSA keys are supported."
+            
+    except Exception as e:
+        return False, f"Key strength validation failed: {str(e)}"
 
 
 def validate_digest_algorithm(algorithm: str) -> bool:
@@ -107,17 +150,35 @@ def validate_tsa_url(url: str) -> bool:
     return bool(url_pattern.match(url))
 
 
-def validate_file_size(content: str, max_size_mb: int = 25) -> bool:
+def validate_file_size(content: Union[str, bytes], max_size_mb: int = 25) -> tuple[bool, str]:
     """
-    Validate base64 content size
+    Validate file content size with enhanced error messages
+    
+    Args:
+        content: File content as string (base64) or bytes
+        max_size_mb: Maximum allowed size in MB
+        
+    Returns:
+        tuple: (is_valid, error_message)
     """
     try:
-        # Calculate approximate size (base64 is ~33% larger than binary)
-        content_size_bytes = len(content) * 3 / 4
+        if isinstance(content, str):
+            # Base64 content - calculate approximate size
+            content_size_bytes = len(content) * 3 / 4
+        else:
+            # Binary content
+            content_size_bytes = len(content)
+        
         max_size_bytes = max_size_mb * 1024 * 1024
-        return content_size_bytes <= max_size_bytes
-    except Exception:
-        return False
+        
+        if content_size_bytes > max_size_bytes:
+            size_mb = content_size_bytes / (1024 * 1024)
+            return False, f"File size {size_mb:.1f}MB exceeds maximum allowed size of {max_size_mb}MB"
+        
+        return True, f"File size {content_size_bytes / (1024 * 1024):.1f}MB is within limits"
+        
+    except Exception as e:
+        return False, f"File size validation failed: {str(e)}"
 
 
 def validate_iso8601_datetime(dt_string: str) -> bool:
