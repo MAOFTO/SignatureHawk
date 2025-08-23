@@ -229,6 +229,51 @@ spec:
           name: signaturehawk-trust
 ```
 
+### Portainer Management
+```yaml
+version: '3.8'
+services:
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: portainer
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - portainer_data:/data
+    ports:
+      - "9000:9000"
+    networks:
+      - portainer_network
+
+  signaturehawk:
+    image: martinlehnert/signaturehawk:latest
+    container_name: signaturehawk-managed
+    restart: unless-stopped
+    ports:
+      - "8000:8080"
+    volumes:
+      - ./.keys:/app/.keys:ro
+      - ./trust:/app/trust:ro
+    environment:
+      - CERT_PEM_PATH=.keys/myCert.pem
+      - KEY_PEM_PATH=.keys/key.pem
+      - TRUST_ANCHORS_DIR=/app/trust
+    networks:
+      - portainer_network
+    depends_on:
+      - portainer
+
+volumes:
+  portainer_data:
+
+networks:
+  portainer_network:
+    driver: bridge
+```
+
 ## 🔍 Monitoring & Logging
 
 ### Health Checks
