@@ -229,9 +229,10 @@ spec:
           name: signaturehawk-trust
 ```
 
-### Portainer Management
+### Portainer Management with Full Configuration Options
 ```yaml
 version: '3.8'
+
 services:
   portainer:
     image: portainer/portainer-ce:latest
@@ -254,13 +255,94 @@ services:
     restart: unless-stopped
     ports:
       - "8000:8080"
-    volumes:
-      - ./.keys:/app/.keys:ro
-      - ./trust:/app/trust:ro
+    
+    # All Available Environment Variables
     environment:
+      # Core Application Settings
+      - APP_NAME=SignatureHawk
+      - APP_VERSION=1.0.0
+      - APP_PORT=8080
+      - DEBUG=false
+      - LOG_LEVEL=INFO
+      
+      # PAdES Configuration
+      - DEFAULT_PROFILE=B-LTA                    # Options: B-B, B-T, B-LT, B-LTA
+      - DEFAULT_FIELD=Signature1
+      - DIGEST=sha512                           # Options: sha256, sha384, sha512
+      
+      # Certificate and Key Paths
       - CERT_PEM_PATH=.keys/myCert.pem
       - KEY_PEM_PATH=.keys/key.pem
+      - KEY_PASSPHRASE_FILE=.keys/passphrase.txt  # Optional: for encrypted private keys
+      - CHAIN_PEM_PATH=.keys/intermediate.pem     # Optional: certificate chain
       - TRUST_ANCHORS_DIR=/app/trust
+      
+      # TSA (Timestamping Authority) Configuration
+      - TSA_URL=https://freetsa.org/tsr
+      - TSA_PROVIDERS=https://freetsa.org/tsr,https://rfc3161.ai.moda/
+      - ALLOW_FETCHING=true
+      
+      # File Size Limits
+      - MAX_UPLOAD_MB=25                        # Maximum upload size in MB
+      - MAX_FILE_SIZE_MB=25                     # Maximum file size in MB
+      - MIN_FILE_SIZE_KB=1                      # Minimum file size in KB
+      
+      # Transfer Note Defaults (TR-RESISCAN compliance)
+      - TRANSFER_NOTE_ORGANIZATION=Your Company
+      - TRANSFER_NOTE_STATEMENT=Digitally signed document
+      - TRANSFER_NOTE_SERVER=your-server.com
+      
+      # Visible Signature Defaults
+      - DEFAULT_SIGNATURE_WIDTH=200.0           # Default signature width in points
+      - DEFAULT_SIGNATURE_HEIGHT=80.0           # Default signature height in points
+      
+      # Response Configuration
+      - RETURN_MODE=pdf                         # Options: pdf, base64
+      
+      # CORS Settings
+      - ALLOWED_ORIGINS=*                       # Comma-separated list or * for all
+    
+    volumes:
+      - ./.keys:/app/.keys:ro                   # Read-only certificate access
+      - ./trust:/app/trust:ro                   # Read-only trust anchors
+      - ./logs:/app/logs:rw                     # Read-write logs directory
+      - ./secrets:/run/secrets:ro               # Optional: secrets directory
+    
+    # Resource Limits (Production)
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '2.0'
+        reservations:
+          memory: 512M
+          cpus: '0.5'
+    
+    # Health Check
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    
+    # Logging Configuration
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    
+    # Security Options
+    security_opt:
+      - no-new-privileges:true
+    
+    # Production Labels
+    labels:
+      - "com.signaturehawk.environment=production"
+      - "com.signaturehawk.version=1.0.0"
+      - "com.signaturehawk.managed-by=portainer"
+    
     networks:
       - portainer_network
     depends_on:
@@ -272,6 +354,27 @@ volumes:
 networks:
   portainer_network:
     driver: bridge
+```
+
+#### **Environment Variable Reference:**
+
+| Variable | Default | Options | Description |
+|----------|---------|---------|-------------|
+| `DEFAULT_PROFILE` | `B-LTA` | `B-B`, `B-T`, `B-LT`, `B-LTA` | PAdES compliance level |
+| `DIGEST` | `sha512` | `sha256`, `sha384`, `sha512` | Hash algorithm for signatures |
+| `RETURN_MODE` | `pdf` | `pdf`, `base64` | Response format |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` | Logging verbosity |
+| `MAX_FILE_SIZE_MB` | `25` | `1-100` | Maximum PDF file size in MB |
+| `TSA_URL` | `https://freetsa.org/tsr` | Any RFC 3161 TSA | Timestamping service URL |
+
+#### **Quick Start with Portainer:**
+```bash
+# 1. Start Portainer and SignatureHawk
+docker-compose up -d
+
+# 2. Access Portainer at http://localhost:9000
+# 3. Access SignatureHawk API at http://localhost:8000
+# 4. Manage containers through Portainer web interface
 ```
 
 ## 🔍 Monitoring & Logging
